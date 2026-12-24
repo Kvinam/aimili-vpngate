@@ -1,0 +1,19 @@
+AimiliVPN Rust Multi-Exit Gateway
+Copyright (C) 2026 Kvinam and contributors
+
+License: GNU General Public License v3.0 or later (GPL-3.0-or-later).
+See LICENSE for the full license text.
+
+Sources of product and behavioral specification:
+- OpenMili/aimili-vpngate (https://github.com/OpenMili/aimili-vpngate), GPL-3.0.
+  Product baseline, multi-source failover concepts, IP type classification rules
+  (ipquery.io / ipapi.is / ipverse ASN fallback and cache TTL), UI workflow concepts
+  and country display naming.
+- Guli-Joy/aimili-vpngate (https://github.com/Guli-Joy/aimili-vpngate), GPL-3.0.
+  Multi-exit slot model, per-slot country/ISP/pin semantics, explicit active indices
+  plus paused set lifecycle, pin failover policy, cooldown and auto-drift behavior,
+  downstream connection reset on main switch, and 3x-ui outbound template format.
+
+The Rust code in this repository is an independent Rust implementation and does not
+execute or bundle the upstream Python source files. Historical Python code remains
+in Git history and on the legacy-python branch.
