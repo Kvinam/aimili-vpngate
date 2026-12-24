@@ -1,4 +1,5 @@
 use aimili::api::serve_api_on_listener;
+use aimili::cli::cmd_init_config;
 use aimili::cli::{
     apply_legacy_env_overrides, cmd_doctor, cmd_logs, cmd_mirror_update, cmd_password,
     cmd_proxy_url, cmd_selfcheck, cmd_status, cmd_systemctl, interactive_menu, paths_for, Cli,
@@ -68,6 +69,27 @@ async fn main() -> Result<()> {
             cmd_password(&cli, username.clone(), password.clone()).await
         }
         Some(Commands::ProxyUrl { slot }) => cmd_proxy_url(&cli, *slot).await,
+        Some(Commands::InitConfig {
+            ui_host,
+            ui_port,
+            main_port,
+            username,
+            password,
+            trust_loopback,
+            default_slots,
+        }) => {
+            cmd_init_config(
+                &cli,
+                ui_host.clone(),
+                *ui_port,
+                *main_port,
+                username.clone(),
+                password.clone(),
+                *trust_loopback,
+                *default_slots,
+            )
+            .await
+        }
         Some(Commands::Uninstall { purge, yes }) => {
             aimili::uninstall::uninstall_aimili(*purge, *yes).await?;
             Ok(())

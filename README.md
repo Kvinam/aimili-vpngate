@@ -25,15 +25,23 @@
 
 ## 安装（Linux x86_64 + systemd）
 
-需要 root 权限与 `/dev/net/tun`。安装脚本会自动检查并安装缺失的 `openvpn`、`iproute2`、`ca-certificates` 系统组件，并自动选择空闲面板与代理端口。
+需要 root 权限与 `/dev/net/tun`。安装脚本会自动检查并安装缺失的 `openvpn`、`iproute2`、`ca-certificates` 系统组件，全程 **systemd 原生部署**。
 
-方式一：一行命令安装（以 root 执行，非 root 用户可在 `bash` 前加 `sudo`）：
+方式一：一行命令交互安装（推荐）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Kvinam/aimili-vpngate/main/install.sh | bash
 ```
 
-非交互自动安装（可附加 `--slots`、`--ui-port` 等参数）：
+即使通过管道执行，脚本也会通过 `/dev/tty` 依次向你提问确认：
+
+1. **面板监听地址**：`127.0.0.1`（仅本机/SSH 隧道，默认）、`0.0.0.0`（IPv4 全网卡）、`::`（IPv4+IPv6 双栈，纯 IPv6 VPS 外网访问选此项）。
+2. **面板端口**：默认 `8787`，若被占用会推荐空闲端口，也可自定义输入。
+3. **面板账号**：默认 `admin`。
+4. **面板密码**：隐藏输入 + 二次确认（至少 6 位；直接回车自动生成随机密码并在结束时打印）。
+5. **回环信任免登录**：可选是否开启（默认开启 `Y`；开启后本机回环访问面板免密码，外网访问仍需账号密码登录）。
+
+也支持完全非交互自动安装（跳过所有提问，自动生成密码并打印）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Kvinam/aimili-vpngate/main/install.sh | bash -s -- --noninteractive
@@ -42,10 +50,10 @@ curl -fsSL https://raw.githubusercontent.com/Kvinam/aimili-vpngate/main/install.
 方式二：使用本地编译好的静态二进制安装：
 
 ```bash
-sudo ./install.sh --binary ./aimili --slots 3 --noninteractive
+sudo ./install.sh --binary ./aimili --noninteractive
 ```
 
-其他参数：`--repo`（默认 `Kvinam/aimili-vpngate`）、`--version`（指定 Release tag，默认最新）、`--ui-host`（默认 `127.0.0.1`）、`--ui-port`、`--proxy-port`、`--uninstall`（保留配置卸载）、`--purge`（彻底卸载）。也可用 `ml uninstall` 在交互菜单或直接子命令卸载。
+常用参数：`--ui-host`、`--ui-port`、`--ui-username`、`--ui-password`、`--trust-loopback true|false`、`--slots`、`--version`。显式传入的参数在交互模式下会自动跳过对应提问。已有配置升级时默认保留原设置（交互模式下也可选择重新配置）。
 
 ## 与 3x-ui 同机使用
 

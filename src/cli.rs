@@ -67,6 +67,23 @@ pub enum Commands {
         #[arg(long)]
         slot: Option<u32>,
     },
+    /// 初始化或离线更新配置文件（供安装脚本调用，不启动服务）
+    InitConfig {
+        #[arg(long)]
+        ui_host: Option<String>,
+        #[arg(long)]
+        ui_port: Option<u16>,
+        #[arg(long)]
+        main_port: Option<u16>,
+        #[arg(long)]
+        username: Option<String>,
+        #[arg(long)]
+        password: Option<String>,
+        #[arg(long, value_parser = clap::builder::BoolishValueParser::new())]
+        trust_loopback: Option<bool>,
+        #[arg(long)]
+        default_slots: Option<u32>,
+    },
     /// 卸载 AimiliVPN 程序与 systemd 服务（默认保留配置，--purge 连同配置数据删除）
     Uninstall {
         #[arg(long)]
@@ -674,5 +691,74 @@ pub async fn interactive_menu(cli: &Cli) -> Result<()> {
             _ => println!("无效选项"),
         }
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn cmd_init_config(
+    cli: &Cli,
+    ui_host: Option<String>,
+    ui_port: Option<u16>,
+    main_port: Option<u16>,
+    username: Option<String>,
+    password: Option<String>,
+    trust_loopback: Option<bool>,
+    default_slots: Option<u32>,
+) -> Result<()> {
+    let paths = paths_for(cli);
+    let pw_was_set = password.as_ref().map(|s| !s.is_empty()).unwrap_or(false);
+    let mut settings = paths.load_settings()?;
+    apply_legacy_env_overrides(&mut settings);
+    if let Some(h) = ui_host
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        settings.ui.host = h;
+    }
+    if let Some(p) = ui_port {
+        if p == 0 {
+            return Err(anyhow!("面板端口不能为 0"));
+        }
+        settings.ui.port = p;
+    }
+    if let Some(mp) = main_port {
+        if mp == 0 {
+            return Err(anyhow!("主代理端口不能为 0"));
+        }
+        settings.proxy.main_port = mp;
+    }
+    if let Some(u) = username
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        settings.ui.username = u;
+    }
+    if let Some(pw) = password.filter(|s| !s.is_empty()) {
+        if pw.len() < 6 {
+            return Err(anyhow!("面板密码长度至少 6 位"));
+        }
+        settings.set_password(&pw);
+    }
+    if let Some(t) = trust_loopback {
+        settings.ui.trust_loopback = t;
+    }
+    if let Some(n) = default_slots {
+        settings.multi_exit.active_slots = (0..n.min(64)).collect();
+        settings.multi_exit.paused_slots.clear();
+    }
+    if pw_was_set {
+        settings.ui.initial_password_file.clear();
+        let pw_file = paths.data_dir.join("initial_admin_password.txt");
+        let _ = std::fs::remove_file(pw_file);
+    }
+    settings.normalize();
+    paths.save_settings(&settings)?;
+    println!(
+        "配置已保存: {} (监听 {}:{}, 回环免登录={})",
+        paths.config_file.display(),
+        settings.ui.host,
+        settings.ui.port,
+        settings.ui.trust_loopback
+    );
     Ok(())
 }

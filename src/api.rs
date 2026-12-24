@@ -122,13 +122,26 @@ fn cookie_token(headers: &axum::http::HeaderMap) -> Option<String> {
     None
 }
 
+pub fn is_loopback_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback(),
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6
+                    .to_ipv4_mapped()
+                    .map(|v4| v4.is_loopback())
+                    .unwrap_or(false)
+        }
+    }
+}
+
 async fn auth_mw(State(st): State<ApiState>, req: axum::extract::Request, next: Next) -> Response {
     let s = st.engine.get_settings().await;
     let client_ip = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ci| ci.0.ip());
-    if s.ui.trust_loopback && client_ip.map(|ip| ip.is_loopback()).unwrap_or(false) {
+    if s.ui.trust_loopback && client_ip.map(is_loopback_ip).unwrap_or(false) {
         return next.run(req).await;
     }
     if let Some(tok) = cookie_token(req.headers()) {
@@ -467,4 +480,17 @@ async fn h_assign_slot_node(State(st): State<ApiState>, Json(body): Json<Value>)
 async fn h_add_slot_with_node(State(st): State<ApiState>, Json(body): Json<Value>) -> Response {
     let nid = body.get("node_id").and_then(|v| v.as_str()).unwrap_or("");
     biz_result(st.engine.add_slot_with_node(nid).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn loopback_check_handles_ipv4_mapped_ipv6() {
+        assert!(is_loopback_ip("127.0.0.1".parse().unwrap()));
+        assert!(is_loopback_ip("::1".parse().unwrap()));
+        assert!(is_loopback_ip("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!is_loopback_ip("::ffff:8.8.8.8".parse().unwrap()));
+        assert!(!is_loopback_ip("2001:db8::1".parse().unwrap()));
+    }
 }
