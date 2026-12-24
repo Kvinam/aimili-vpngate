@@ -76,6 +76,71 @@ pub struct Engine {
     pub logs: crate::logging::SharedLogBuffer,
 }
 
+/// Pure batch selection for node probes. Explicit id lists are selected in a single priority pass;
+/// background batches prioritize hosting quota first. Selected nodes are marked "queued" in-place.
+#[allow(clippy::too_many_arguments)]
+fn select_probe_batch(
+    nodes: &mut [Node],
+    scores: &[i64],
+    id_set: &HashSet<String>,
+    busy_node_ids: &HashSet<String>,
+    explicit: bool,
+    batch_limit: usize,
+    now: f64,
+) -> Vec<Node> {
+    let mut order: Vec<usize> = (0..nodes.len()).collect();
+    order.sort_by(|a, b| scores[*b].cmp(&scores[*a]));
+    let avail_hosting_cnt = nodes
+        .iter()
+        .filter(|n| n.probe_status == "available" && (n.ip_type == "hosting"))
+        .count();
+    let hosting_quota = if id_set.is_empty() && !explicit && avail_hosting_cnt < 3 {
+        (batch_limit / 4).max(1)
+    } else {
+        0
+    };
+    let passes: &[bool] = if id_set.is_empty() && !explicit {
+        &[true, false]
+    } else {
+        &[false]
+    };
+    let mut picked = Vec::new();
+    let mut hosting_picked = 0usize;
+    for &prefer_hosting in passes {
+        for &idx in &order {
+            if picked.len() >= batch_limit.max(1) {
+                break;
+            }
+            let n = &mut nodes[idx];
+            if !id_set.is_empty() && !id_set.contains(&n.id) {
+                continue;
+            }
+            if prefer_hosting && hosting_picked >= hosting_quota {
+                break;
+            }
+            if !prefer_hosting && hosting_picked < hosting_quota && n.ip_type == "hosting" {
+                continue;
+            }
+            if matches!(n.probe_status.as_str(), "testing" | "queued")
+                || busy_node_ids.contains(&n.id)
+            {
+                continue;
+            }
+            if !explicit && n.probe_status == "available" && now - n.probed_at < 1200.0 {
+                continue;
+            }
+            let is_host = n.ip_type == "hosting";
+            n.probe_status = "queued".to_string();
+            n.probe_message = "排队等待检测…".to_string();
+            if prefer_hosting && is_host {
+                hosting_picked += 1;
+            }
+            picked.push(n.clone());
+        }
+    }
+    picked
+}
+
 struct BusyFlagGuard<'a> {
     flag: &'a AtomicBool,
 }
@@ -806,73 +871,24 @@ impl Engine {
             }
             b
         };
-        let to_probe: Vec<Node> = {
-            let mut nodes = self.nodes.write().await;
-            let scores: Vec<i64> = nodes
+        let scores: Vec<i64> = {
+            let nodes = self.nodes.read().await;
+            nodes
                 .iter()
                 .map(|n| self.node_priority_score(n, &s, &specs))
-                .collect();
-            let mut order: Vec<usize> = (0..nodes.len()).collect();
-            order.sort_by(|a, b| scores[*b].cmp(&scores[*a]));
-            let mut picked = Vec::new();
-            let avail_by_type = |ty: &str| {
-                nodes
-                    .iter()
-                    .filter(|n| {
-                        n.probe_status == "available"
-                            && if ty == "hosting" {
-                                n.ip_type == "hosting"
-                            } else {
-                                n.ip_type == "residential" || n.ip_type == "mobile"
-                            }
-                    })
-                    .count()
-            };
-            let hosting_quota = if id_set.is_empty() && !explicit && avail_by_type("hosting") < 3 {
-                (batch_limit / 4).max(1)
-            } else {
-                0
-            };
-            let mut hosting_picked = 0usize;
-            for &prefer_hosting in &[true, false] {
-                for &idx in &order {
-                    if picked.len() >= batch_limit.max(1) {
-                        break;
-                    }
-                    let n = &mut nodes[idx];
-                    if !id_set.is_empty() && !id_set.contains(&n.id) {
-                        continue;
-                    }
-                    if !id_set.is_empty() && prefer_hosting {
-                        continue;
-                    } // explicit/id lists keep pure priority order below
-                    if prefer_hosting && hosting_picked >= hosting_quota {
-                        break;
-                    }
-                    if !prefer_hosting && hosting_picked < hosting_quota && n.ip_type == "hosting" {
-                        continue;
-                    }
-                    if matches!(n.probe_status.as_str(), "testing" | "queued")
-                        || busy_node_ids.contains(&n.id)
-                    {
-                        continue;
-                    }
-                    if !explicit && n.probe_status == "available" && now - n.probed_at < 1200.0 {
-                        continue;
-                    }
-                    let is_host = n.ip_type == "hosting";
-                    n.probe_status = "queued".to_string();
-                    n.probe_message = "排队等待检测…".to_string();
-                    if prefer_hosting && is_host {
-                        hosting_picked += 1;
-                    }
-                    picked.push(n.clone());
-                }
-                if !id_set.is_empty() {
-                    break;
-                }
-            }
-            picked
+                .collect()
+        };
+        let to_probe: Vec<Node> = {
+            let mut nodes = self.nodes.write().await;
+            select_probe_batch(
+                nodes.as_mut_slice(),
+                &scores,
+                &id_set,
+                &busy_node_ids,
+                explicit,
+                batch_limit,
+                now,
+            )
         };
         let count = to_probe.len();
         if count == 0 {
@@ -2833,5 +2849,91 @@ impl Engine {
             "slot_results": slot_results,
             "dns64": dns_info,
         })
+    }
+}
+
+#[cfg(test)]
+mod probe_batch_tests {
+    use super::*;
+
+    fn sample_node(id: &str, score: i64, status: &str) -> Node {
+        Node {
+            id: id.to_string(),
+            country: "日本".to_string(),
+            country_short: "JP".to_string(),
+            host_name: String::new(),
+            ip: "203.0.113.1".to_string(),
+            score,
+            ping: 10,
+            speed: 0,
+            sessions: 0,
+            owner: String::new(),
+            asn: String::new(),
+            as_name: String::new(),
+            location: String::new(),
+            ip_type: "residential".to_string(),
+            quality: String::new(),
+            is_proxy: false,
+            is_hosting: false,
+            is_mobile: false,
+            geo_country_short: String::new(),
+            ip_type_reason: String::new(),
+            latency_ms: 0,
+            tcp_rtt_ms: 0,
+            tcp_rtt_status: String::new(),
+            tcp_rtt_at: 0.0,
+            probe_exit_ip: String::new(),
+            proto: "tcp".to_string(),
+            remote_host: "203.0.113.1".to_string(),
+            remote_port: 443,
+            config_file: String::new(),
+            config_text: String::new(),
+            fetched_at: 0.0,
+            probe_status: status.to_string(),
+            probe_message: String::new(),
+            probed_at: 0.0,
+        }
+    }
+
+    #[test]
+    fn explicit_id_batch_selects_requested_ids_once_and_marks_queued() {
+        let mut nodes: Vec<Node> = (0..12)
+            .map(|i| sample_node(&format!("n{i}"), 100 - i, "not_checked"))
+            .collect();
+        let scores: Vec<i64> = nodes.iter().map(|n| n.score).collect();
+        let ids: HashSet<String> = ["n5".to_string(), "n2".to_string(), "n9".to_string()]
+            .into_iter()
+            .collect();
+        let busy = HashSet::new();
+        let first = select_probe_batch(&mut nodes, &scores, &ids, &busy, true, 20, 1000.0);
+        let mut got: Vec<String> = first.iter().map(|n| n.id.clone()).collect();
+        got.sort();
+        assert_eq!(got, vec!["n2", "n5", "n9"]);
+        assert_eq!(nodes[5].probe_status, "queued");
+        assert_eq!(nodes[2].probe_status, "queued");
+        assert_eq!(nodes[9].probe_status, "queued");
+        assert_eq!(nodes[0].probe_status, "not_checked");
+
+        // Already queued nodes must not be re-queued.
+        let second = select_probe_batch(&mut nodes, &scores, &ids, &busy, true, 20, 1000.0);
+        assert!(second.is_empty());
+    }
+
+    #[test]
+    fn background_batch_limits_and_skips_recent_available() {
+        let mut nodes = vec![
+            sample_node("a", 10, "available"),
+            sample_node("b", 50, "not_checked"),
+            sample_node("c", 40, "not_checked"),
+            sample_node("d", 30, "not_checked"),
+        ];
+        nodes[0].probed_at = 950.0; // 50s ago -> skipped for background
+        let scores: Vec<i64> = nodes.iter().map(|n| n.score).collect();
+        let ids = HashSet::new();
+        let busy = HashSet::new();
+        let got = select_probe_batch(&mut nodes, &scores, &ids, &busy, false, 2, 1000.0);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].id, "b");
+        assert_eq!(got[1].id, "c");
     }
 }
