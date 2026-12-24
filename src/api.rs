@@ -44,6 +44,7 @@ pub fn build_router(engine: Arc<Engine>) -> Router {
         .route("/api/update_credentials", post(h_update_credentials))
         .route("/api/logout", post(h_logout))
         .route("/api/logs", get(h_logs))
+        .route("/api/logs/clear", post(h_clear_logs))
         .route("/api/network", get(h_network))
         .route("/api/selfcheck", get(h_selfcheck).post(h_selfcheck))
         .route("/api/doctor", get(h_selfcheck))
@@ -400,6 +401,11 @@ async fn h_update_settings(State(st): State<ApiState>, Json(body): Json<Value>) 
 
 async fn h_logs(State(st): State<ApiState>) -> Json<Value> {
     Json(json!({"ok": true, "logs": st.engine.recent_logs(300)}))
+}
+
+async fn h_clear_logs(State(st): State<ApiState>) -> Json<Value> {
+    st.engine.clear_logs();
+    Json(json!({"ok": true, "message": "日志已清空"}))
 }
 
 async fn h_network(State(st): State<ApiState>) -> Json<Value> {

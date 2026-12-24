@@ -246,6 +246,13 @@ impl Engine {
             .rev()
             .collect()
     }
+    pub fn clear_logs(&self) {
+        self.logs.lock().unwrap().clear();
+        let p = crate::logging::log_file_path(&self.paths.data_dir);
+        if let Err(err) = crate::logging::truncate_log_file(&p) {
+            tracing::warn!("failed to truncate log file {}: {}", p.display(), err);
+        }
+    }
 
     pub async fn get_settings(&self) -> Settings {
         self.settings.read().await.clone()

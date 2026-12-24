@@ -14,16 +14,6 @@ use tokio::sync::watch;
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<()> {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        tracing_subscriber::EnvFilter::new(
-            "info,hyper=warn,hyper_util=warn,rustls=warn,reqwest=warn",
-        )
-    });
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .init();
-
     let mut args: Vec<String> = std::env::args().collect();
     let invoked = args
         .first()
@@ -43,6 +33,24 @@ async fn main() -> Result<()> {
     }
 
     let cli = Cli::parse_from(args);
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new(
+            "info,hyper=warn,hyper_util=warn,rustls=warn,reqwest=warn",
+        )
+    });
+    if matches!(cli.command, Some(Commands::Run) | None) {
+        let mw = aimili::logging::DualMakeWriter::new(&paths_for(&cli).data_dir);
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_target(false)
+            .with_writer(mw)
+            .init();
+    } else {
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_target(false)
+            .init();
+    }
     match &cli.command {
         Some(Commands::Run) | None => run_daemon(&cli).await,
         Some(Commands::MlMenu) => interactive_menu(&cli).await,
@@ -64,7 +72,11 @@ async fn main() -> Result<()> {
         Some(Commands::Start) => cmd_systemctl("start").await,
         Some(Commands::Stop) => cmd_systemctl("stop").await,
         Some(Commands::Restart) => cmd_systemctl("restart").await,
-        Some(Commands::Logs { lines, follow }) => cmd_logs(*lines, *follow).await,
+        Some(Commands::Logs {
+            lines,
+            follow,
+            clear,
+        }) => cmd_logs(*lines, *follow, *clear, &cli).await,
         Some(Commands::Password { username, password }) => {
             cmd_password(&cli, username.clone(), password.clone()).await
         }

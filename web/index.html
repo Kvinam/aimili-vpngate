@@ -346,6 +346,8 @@ function fallbackCopy(text) {
   ta.remove();
 }
 function openModal(title, html, rawText) {
+  const oldClearBtn = document.getElementById('modal-log-clear-btn');
+  if (oldClearBtn) oldClearBtn.remove();
   $('modal-title').textContent = title;
   $('modal-body').innerHTML = html;
   state.modalText = rawText || '';
@@ -809,6 +811,20 @@ async function showLogs() {
   const logs = r.logs || [];
   const lines = logs.map(l => `[${new Date((l.time || 0) * 1000).toLocaleTimeString()}] [${l.level}] [${l.source}] ${l.message}`).join('\n');
   openModal('运行日志（最近 300 条，新日志在底部）', `<pre>${esc(lines || '暂无日志')}</pre>`, lines);
+  const bar = document.querySelector('#modal .modal-head .toolbar');
+  if (bar && !$('modal-log-clear-btn')) {
+    const btn = document.createElement('button');
+    btn.className = 'btn sm red';
+    btn.id = 'modal-log-clear-btn';
+    btn.textContent = '清空日志';
+    btn.onclick = clearLogs;
+    bar.insertBefore(btn, bar.firstChild);
+  }
+}
+async function clearLogs() {
+  const r = await api('/api/logs/clear', {});
+  if (r && r.ok) { toast('日志已清空'); showLogs(); }
+  else toast((r && r.error) || '清空失败', true);
 }
 async function saveNetworkSettings() {
   const r = await api('/api/update_settings', {

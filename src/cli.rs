@@ -54,6 +54,8 @@ pub enum Commands {
         lines: usize,
         #[arg(short = 'f', long)]
         follow: bool,
+        #[arg(long)]
+        clear: bool,
     },
     /// 重设 Web 面板账号/密码
     Password {
@@ -575,7 +577,42 @@ pub async fn cmd_systemctl(action: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn cmd_logs(lines: usize, follow: bool) -> Result<()> {
+pub async fn cmd_logs(lines: usize, follow: bool, clear: bool, cli: &Cli) -> Result<()> {
+    let paths = paths_for(cli);
+    let log_path = crate::logging::log_file_path(&paths.data_dir);
+    if clear {
+        let mut settings = paths.load_settings()?;
+        apply_legacy_env_overrides(&mut settings);
+        if let Ok(v) =
+            local_api_call(&settings, &paths.data_dir, "POST", "/api/logs/clear", None).await
+        {
+            if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+                println!("日志已清空（面板内存日志与 {}）", log_path.display());
+                return Ok(());
+            }
+        }
+        crate::logging::truncate_log_file(&log_path)?;
+        println!(
+            "本地日志文件已清空: {}（服务当前不可达，内存日志将在下次启动时为空）",
+            log_path.display()
+        );
+        return Ok(());
+    }
+
+    if log_path.exists() {
+        let mut cmd = tokio::process::Command::new("tail");
+        cmd.arg("-n").arg(lines.to_string());
+        if follow {
+            cmd.arg("-f");
+        }
+        cmd.arg(&log_path).stdin(Stdio::null());
+        let st = cmd.status().await?;
+        if !st.success() {
+            return Err(anyhow!("tail 读取日志文件失败"));
+        }
+        return Ok(());
+    }
+
     let mut cmd = tokio::process::Command::new("journalctl");
     cmd.args(["-u", "aimili", "--no-pager", "-n", &lines.to_string()])
         .stdin(Stdio::null());
@@ -636,8 +673,9 @@ pub async fn interactive_menu(cli: &Cli) -> Result<()> {
         println!(" 5) 多出口自检");
         println!(" 6) 打印主代理与槽位代理地址");
         println!(" 7) 卸载 AimiliVPN（可选保留或删除配置数据）");
+        println!(" 8) 清理日志");
         println!(" 0) 退出");
-        print!("请选择 [0-7]: ");
+        print!("请选择 [0-8]: ");
         let _ = io::stdout().flush();
         let mut line = String::new();
         io::stdin().lock().read_line(&mut line)?;
@@ -651,7 +689,7 @@ pub async fn interactive_menu(cli: &Cli) -> Result<()> {
                 println!("服务已重启");
             }
             "3" => {
-                cmd_logs(100, false).await?;
+                cmd_logs(100, false, false, cli).await?;
             }
             "4" => {
                 cmd_password(cli, None, None).await?;
@@ -705,6 +743,9 @@ pub async fn interactive_menu(cli: &Cli) -> Result<()> {
                     }
                     _ => println!("已取消卸载，返回主菜单。"),
                 }
+            }
+            "8" => {
+                cmd_logs(100, false, true, cli).await?;
             }
             _ => println!("无效选项"),
         }

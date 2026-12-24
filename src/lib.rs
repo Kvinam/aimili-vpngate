@@ -8,6 +8,7 @@ pub mod engine;
 pub mod feed;
 pub mod filter;
 pub mod health;
+pub mod logging;
 pub mod models;
 pub mod openvpn;
 pub mod probe;

@@ -68,7 +68,8 @@ sudo ./install.sh --binary ./aimili --noninteractive
     aimili status               # 主出口、槽位、节点池与 DNS64 状态（也支持 ml status）
     aimili selfcheck            # 自检（未全通过退出码 1）
     aimili doctor               # 环境检查
-    aimili logs -f              # 跟随 journald 日志
+    aimili logs -f              # 跟随日志（独立文件 /var/lib/aimili/aimili.log，10MB 自动截断）
+    aimili logs --clear         # 清理日志（或 ml 菜单第 8 项「清理日志」，只清本程序日志不影响其他服务）
     aimili password             # 修改面板密码（也支持 ml password 与 ml 交互菜单）
     aimili uninstall --help   # 卸载（默认保留配置；--purge 删除配置数据；--yes 免交互）
     ml uninstall              # ml uninstall 子命令或 ml 交互菜单第 7 项均可卸载
