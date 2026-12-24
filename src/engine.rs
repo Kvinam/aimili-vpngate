@@ -155,7 +155,9 @@ impl Engine {
                     n.config_file = p.to_string_lossy().to_string();
                 }
             }
-            if n.config_text.is_empty() {
+            if n.config_text.is_empty()
+                || (n.probe_status == "available" && now_ts() - n.probed_at >= 300.0)
+            {
                 n.probe_status = "not_checked".to_string();
             }
         }
@@ -454,17 +456,19 @@ impl Engine {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
                 if eng.get_settings().await.routing.enabled {
-                    if let Err(e) = eng.connect_main(None, true).await {
-                        eng.log("WARNING", "Main", &format!("主连接初始拨号未成功: {e}"));
-                    }
+                    let _ = eng.connect_main(None, true).await;
                 }
                 loop {
-                    let secs = eng
-                        .get_settings()
-                        .await
-                        .routing
-                        .check_interval_secs
-                        .clamp(15, 600);
+                    let s_now = eng.get_settings().await;
+                    let healthy = {
+                        let st = eng.main_state.read().await;
+                        st.status == "up" && st.egress_ok
+                    };
+                    let secs = if healthy {
+                        s_now.routing.check_interval_secs.clamp(15, 600)
+                    } else {
+                        5
+                    };
                     tokio::select! {
                         _ = sd.changed() => break,
                         _ = tokio::time::sleep(Duration::from_secs(secs)) => {}
@@ -569,7 +573,7 @@ impl Engine {
             n.config_file = cfg_path.to_string_lossy().to_string();
             if let Some(old) = prev_map.get(&n.id) {
                 merge_enrichment_only(&mut n, old);
-                if now - old.probed_at < 1800.0 {
+                if now - old.probed_at < 300.0 {
                     n.probe_status = old.probe_status.clone();
                     n.probe_message = old.probe_message.clone();
                     n.probed_at = old.probed_at;
@@ -713,7 +717,7 @@ impl Engine {
         } else {
             let mut b = self.current_slot_node_ids(None).await;
             let m = self.main_state.read().await;
-            if m.status == "up" && !m.node_id.is_empty() {
+            if m.status != "disconnected" && !m.node_id.is_empty() {
                 b.insert(m.node_id.clone());
             }
             b
@@ -1102,19 +1106,40 @@ impl Engine {
         let (ovpn, dns_servers) = match res {
             Ok(v) => v,
             Err(e) => {
+                let short_err = e
+                    .to_string()
+                    .replace('\n', " ")
+                    .chars()
+                    .take(180)
+                    .collect::<String>();
+                let cd = s.routing.bad_node_cooldown_secs.clamp(60, 180);
+                let retry_in = 5u64;
+                self.main_bad_nodes
+                    .lock()
+                    .unwrap()
+                    .insert(chosen.id.clone(), now_ts() + cd as f64);
+                {
+                    let mut nodes = self.nodes.write().await;
+                    if let Some(dst) = nodes.iter_mut().find(|n| n.id == chosen.id) {
+                        dst.probe_status = "unavailable".to_string();
+                        dst.probe_message = format!("主连接拨号未通过（冷却 {} 秒）", cd);
+                        dst.probed_at = now_ts();
+                    }
+                }
+                self.persist_nodes().await;
+                self.routing.down("main").await;
                 let msg = format!(
-                    "连接失败: {}",
-                    e.to_string()
-                        .replace('\n', " ")
-                        .chars()
-                        .take(200)
-                        .collect::<String>()
+                    "连接失败，冷却 {} 秒（{} 秒后换其他节点重试）: {}",
+                    cd, retry_in, short_err
                 );
                 self.log("WARNING", "Main", &msg);
-                let mut st = self.main_state.write().await;
-                st.status = "error".to_string();
-                st.message = msg.clone();
-                st.egress_ok = false;
+                {
+                    let mut st = self.main_state.write().await;
+                    st.status = "connecting".to_string();
+                    st.message = msg.clone();
+                    st.egress_ok = false;
+                    st.fail_count = 0;
+                }
                 return Err(anyhow!(msg));
             }
         };
@@ -1226,7 +1251,7 @@ impl Engine {
 
     async fn main_health_tick(&self) {
         let s = self.get_settings().await;
-        if !s.routing.enabled {
+        if !s.routing.enabled || self.main_op_lock.try_lock().is_err() {
             return;
         }
         let alive = self
@@ -1578,6 +1603,23 @@ impl Engine {
             Ok(v) => v,
             Err(e) => {
                 self.routing.down(&Self::slot_key(i)).await;
+                {
+                    let mut nodes = self.nodes.write().await;
+                    if let Some(dst) = nodes.iter_mut().find(|x| x.id == n.id) {
+                        dst.probe_status = "unavailable".to_string();
+                        dst.probe_message = format!(
+                            "槽位 #{} 拨号未通过: {}",
+                            i,
+                            e.to_string()
+                                .replace('\n', " ")
+                                .chars()
+                                .take(80)
+                                .collect::<String>()
+                        );
+                        dst.probed_at = now_ts();
+                    }
+                }
+                self.persist_nodes().await;
                 return Err(e);
             }
         };
