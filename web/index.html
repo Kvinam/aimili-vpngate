@@ -197,6 +197,7 @@ input, select {
   min-height: 36px;
 }
 input::placeholder { color: #5d6f8f; }
+input[type="password"]::-ms-reveal, input[type="password"]::-ms-clear { display: none; }
 input:hover, select:hover { border-color: rgba(148,163,184,.32); }
 input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(56,189,248,.14); background-color: rgba(7, 12, 23, .95); }
 select {
@@ -356,6 +357,21 @@ tbody tr:last-child td { border-bottom: 0; }
   border: 1px solid rgba(148,163,184,.09); border-radius: 10px; flex-wrap: wrap; font-size: 12.5px;
 }
 
+#login-modal {
+  background:
+    radial-gradient(900px 500px at 18% 0%, rgba(14,165,233,.17), transparent 65%),
+    radial-gradient(820px 480px at 92% 96%, rgba(124,92,240,.15), transparent 65%),
+    #070b14;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  z-index: 150;
+}
+body.auth-locked { overflow: hidden; }
+body.auth-locked > header, body.auth-locked > main {
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+}
 #login-modal .modal {
   width: min(410px, 94vw); border-radius: 18px;
   border-color: rgba(56,189,248,.24);
@@ -667,8 +683,7 @@ async function api(path, body, method) {
   let data = null;
   try { data = await r.json(); } catch (_) { data = { ok: false, error: 'HTTP ' + r.status }; }
   if (r.status === 401 && data && data.auth_required) {
-    prefillLoginUser();
-    $('login-modal').classList.add('show');
+    showLoginModal();
   }
   return data;
 }
@@ -1288,6 +1303,21 @@ function prefillLoginUser() {
     if (saved) $('login-u').value = saved;
   } catch (_) {}
 }
+function showLoginModal() {
+  const lm = $('login-modal');
+  const alreadyOpen = lm.classList.contains('show');
+  closeModal();
+  document.body.classList.add('auth-locked');
+  if (!alreadyOpen) {
+    prefillLoginUser();
+    lm.classList.add('show');
+    setTimeout(() => {
+      if (lm.classList.contains('show') && document.activeElement !== $('login-u')) {
+        $('login-p').focus();
+      }
+    }, 40);
+  }
+}
 async function changePanelPassword() {
   const newUser = $('ui-user').value.trim();
   const r = await api('/api/update_credentials', {
@@ -1302,7 +1332,7 @@ async function changePanelPassword() {
     $('login-p').value = '';
     $('login-msg').style.color = 'var(--amber)';
     $('login-msg').textContent = '账号密码已更新，旧登录状态已失效，请重新登录';
-    $('login-modal').classList.add('show');
+    showLoginModal();
   } else toast(r.error || '修改失败', true);
 }
 function toggleLoginPw(btn) {
@@ -1318,6 +1348,7 @@ async function doLogin() {
   if (r.ok) {
     try { localStorage.setItem('aimili_last_user', u); } catch (_) {}
     $('login-modal').classList.remove('show');
+    document.body.classList.remove('auth-locked');
     $('login-p').value = '';
     $('login-msg').textContent = '';
     refreshSummary(); refreshNodes();
