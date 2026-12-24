@@ -13,4 +13,5 @@ pub mod openvpn;
 pub mod probe;
 pub mod proxy;
 pub mod routing;
+pub mod uninstall;
 pub mod util;

@@ -72,7 +72,7 @@ impl Default for ProxySettings {
             username: String::new(),
             password: String::new(),
             max_connections: 256,
-            connect_timeout_secs: 20,
+            connect_timeout_secs: 12,
             relay_idle_timeout_secs: 120,
             dns_cache_ttl_secs: 300,
             tunnel_dns_servers: vec!["8.8.8.8".to_string(), "1.1.1.1".to_string()],

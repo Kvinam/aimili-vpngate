@@ -387,6 +387,34 @@ async fn query_server(
     Ok(parsed)
 }
 
+async fn query_server_udp_only(
+    server: IpAddr,
+    domain: &str,
+    qtype: u16,
+    dur: Duration,
+    mark: u32,
+    device: &str,
+) -> Result<ParsedDnsResponse> {
+    let id: u16 = rand::thread_rng().gen();
+    let q = build_query(id, domain, qtype)?;
+    let resp = udp_query(server, &q, dur, mark, device).await?;
+    parse_response(&resp, id, qtype)
+}
+
+async fn query_server_tcp_direct(
+    server: IpAddr,
+    domain: &str,
+    qtype: u16,
+    dur: Duration,
+    mark: u32,
+    device: &str,
+) -> Result<ParsedDnsResponse> {
+    let id: u16 = rand::thread_rng().gen();
+    let q = build_query(id, domain, qtype)?;
+    let resp = tcp_query(server, &q, dur, mark, device).await?;
+    parse_response(&resp, id, qtype)
+}
+
 fn read_system_nameservers() -> Vec<Ipv6Addr> {
     std::fs::read_to_string("/etc/resolv.conf")
         .unwrap_or_default()
@@ -835,7 +863,7 @@ impl TunnelResolver {
         // Build a deduplicated candidate list: passed servers first, then known-good public DNS inside tunnel.
         let mut list: Vec<Ipv4Addr> = Vec::new();
         for s in servers.iter().copied().chain(
-            ["8.8.8.8", "1.1.1.1", "9.9.9.9"]
+            ["8.8.8.8", "1.1.1.1", "9.9.9.9", "8.8.4.4"]
                 .iter()
                 .map(|s| s.parse::<Ipv4Addr>().unwrap()),
         ) {
@@ -848,19 +876,35 @@ impl TunnelResolver {
         }
         // Race all candidate DNS servers concurrently through this slot's tunnel; first valid A answer wins.
         let mut set = JoinSet::new();
-        for server in list.into_iter().take(6) {
-            let h = host.to_string();
-            let dev_owned = device.to_string();
+        for server in list.into_iter().take(5) {
+            let h1 = host.to_string();
+            let dev1 = device.to_string();
             set.spawn(async move {
                 (
                     server,
-                    query_server(
+                    query_server_udp_only(
                         IpAddr::V4(server),
-                        &h,
+                        &h1,
                         1,
                         Duration::from_millis(3500),
                         mark,
-                        &dev_owned,
+                        &dev1,
+                    )
+                    .await,
+                )
+            });
+            let h2 = host.to_string();
+            let dev2 = device.to_string();
+            set.spawn(async move {
+                (
+                    server,
+                    query_server_tcp_direct(
+                        IpAddr::V4(server),
+                        &h2,
+                        1,
+                        Duration::from_millis(3500),
+                        mark,
+                        &dev2,
                     )
                     .await,
                 )

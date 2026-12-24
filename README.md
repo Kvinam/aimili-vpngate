@@ -50,6 +50,8 @@
     aimili doctor               # 环境检查
     aimili logs -f              # 跟随 journald 日志
     aimili password             # 修改面板密码（也支持 ml password 与 ml 交互菜单）
+    aimili uninstall --help   # 卸载（默认保留配置；--purge 删除配置数据；--yes 免交互）
+    ml uninstall              # ml uninstall 子命令或 ml 交互菜单第 7 项均可卸载
     aimili start | stop | restart
     aimili proxy-url --slot 0
 

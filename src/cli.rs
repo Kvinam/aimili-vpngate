@@ -67,6 +67,13 @@ pub enum Commands {
         #[arg(long)]
         slot: Option<u32>,
     },
+    /// 卸载 AimiliVPN 程序与 systemd 服务（默认保留配置，--purge 连同配置数据删除）
+    Uninstall {
+        #[arg(long)]
+        purge: bool,
+        #[arg(long)]
+        yes: bool,
+    },
     /// 拉取官方 VPNGate CSV 并刷新本地镜像文件
     MirrorUpdate {
         #[arg(long, default_value = "mirror")]
@@ -593,8 +600,9 @@ pub async fn interactive_menu(cli: &Cli) -> Result<()> {
         println!(" 4) 修改管理面板密码");
         println!(" 5) 多出口自检");
         println!(" 6) 打印主代理与槽位代理地址");
+        println!(" 7) 卸载 AimiliVPN（可选保留或删除配置数据）");
         println!(" 0) 退出");
-        print!("请选择 [0-6]: ");
+        print!("请选择 [0-7]: ");
         let _ = io::stdout().flush();
         let mut line = String::new();
         io::stdin().lock().read_line(&mut line)?;
@@ -636,6 +644,31 @@ pub async fn interactive_menu(cli: &Cli) -> Result<()> {
                             s.proxy.auth_pair().as_ref()
                         )
                     );
+                }
+            }
+            "7" => {
+                println!("\n---- 卸载选项 ----");
+                println!(" 1) 卸载程序与服务，但保留配置和数据（重装可恢复）");
+                println!(" 2) 彻底卸载，并删除 /etc/aimili 与 /var/lib/aimili 所有配置数据");
+                println!(" 0) 取消返回菜单");
+                print!("请选择 [0-2]: ");
+                let _ = io::stdout().flush();
+                let mut sub = String::new();
+                io::stdin().lock().read_line(&mut sub)?;
+                match sub.trim() {
+                    "1" => {
+                        if crate::uninstall::uninstall_aimili(false, false).await? {
+                            println!("程序已卸载（配置已保留）。即将退出管理菜单。");
+                            break;
+                        }
+                    }
+                    "2" => {
+                        if crate::uninstall::uninstall_aimili(true, false).await? {
+                            println!("程序与全部配置数据已卸载。即将退出管理菜单。");
+                            break;
+                        }
+                    }
+                    _ => println!("已取消卸载，返回主菜单。"),
                 }
             }
             _ => println!("无效选项"),

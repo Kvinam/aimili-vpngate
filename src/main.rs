@@ -68,6 +68,10 @@ async fn main() -> Result<()> {
             cmd_password(&cli, username.clone(), password.clone()).await
         }
         Some(Commands::ProxyUrl { slot }) => cmd_proxy_url(&cli, *slot).await,
+        Some(Commands::Uninstall { purge, yes }) => {
+            aimili::uninstall::uninstall_aimili(*purge, *yes).await?;
+            Ok(())
+        }
         Some(Commands::MirrorUpdate { output_dir }) => cmd_mirror_update(&cli, output_dir).await,
     }
 }
