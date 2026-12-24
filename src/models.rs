@@ -50,6 +50,14 @@ pub struct Node {
     pub geo_country_short: String,
     pub ip_type_reason: String,
     pub latency_ms: u64,
+    /// Real TCP handshake RTT measured from this server to node host:port (0 if untested/unreachable).
+    #[serde(default)]
+    pub tcp_rtt_ms: u64,
+    /// "", "ok", "fail" or "udp".
+    #[serde(default)]
+    pub tcp_rtt_status: String,
+    #[serde(default)]
+    pub tcp_rtt_at: f64,
     pub probe_exit_ip: String,
     pub proto: String,
     pub remote_host: String,

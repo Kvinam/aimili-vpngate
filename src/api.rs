@@ -42,6 +42,7 @@ pub fn build_router(engine: Arc<Engine>) -> Router {
         .route("/api/disconnect", post(h_disconnect))
         .route("/api/test_node", post(h_test_node))
         .route("/api/test_nodes", post(h_test_nodes))
+        .route("/api/test_tcp_rtt", post(h_test_tcp_rtt))
         .route("/api/test_proxy", post(h_test_proxy))
         .route("/api/toggle_favorite", post(h_toggle_favorite))
         .route("/api/update_routing", post(h_update_routing))
@@ -510,6 +511,24 @@ async fn h_test_nodes(State(st): State<ApiState>, body: Option<Json<Value>>) -> 
         let _ = eng.probe_nodes_public(ids, limit.clamp(1, 200)).await;
     });
     Json(json!({"ok": true, "message": "已开始批量后台检测"})).into_response()
+}
+
+async fn h_test_tcp_rtt(State(st): State<ApiState>, body: Option<Json<Value>>) -> Response {
+    let v = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+    let ids: Vec<String> = v
+        .get("ids")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if ids.is_empty() {
+        return Json(json!({"ok": false, "error": "缺少要检测的节点 id"})).into_response();
+    }
+    let results = st.engine.measure_tcp_rtt_batch(ids).await;
+    Json(json!({"ok": true, "results": results})).into_response()
 }
 
 async fn h_test_proxy(State(st): State<ApiState>, body: Option<Json<Value>>) -> Response {

@@ -148,19 +148,14 @@ impl Drop for ProbeTempGuard {
 pub async fn probe_single_node(ctx: &ProbeContext, mut node: Node) -> Node {
     node.probe_message = "正在检测节点连通性…".to_string();
     // Tier 1: TCP pre-screen only for TCP-protocol nodes (UDP skipped to avoid false kills).
+    // Also records the real local TCP handshake RTT so tested nodes never rely on CSV Ping.
     if node.transport_is_tcp() {
-        let host = if node.remote_host.is_empty() {
-            node.ip.clone()
-        } else {
-            node.remote_host.clone()
-        };
-        let port = if node.remote_port == 0 {
-            1194
-        } else {
-            node.remote_port
-        };
-        let pre_ok = tcp_prescreen(&ctx.outer, &host, port, ctx.tcp_prescreen_secs.max(2)).await;
-        if !pre_ok {
+        let (rtt_ms, rtt_status) =
+            measure_node_tcp_rtt(&ctx.outer, &node, ctx.tcp_prescreen_secs.max(2)).await;
+        node.tcp_rtt_ms = rtt_ms;
+        node.tcp_rtt_status = rtt_status;
+        node.tcp_rtt_at = crate::models::now_ts();
+        if node.tcp_rtt_status != "ok" {
             node.probe_status = "unavailable".to_string();
             node.probe_message = "TCP 预筛失败：目标端口不可达，已跳过 OpenVPN 测试".to_string();
             node.probed_at = crate::models::now_ts();
@@ -277,22 +272,55 @@ impl ProbeMessage for Node {
     }
 }
 
-pub async fn tcp_prescreen(outer: &OuterNetwork, host: &str, port: u16, timeout_secs: u64) -> bool {
+pub async fn tcp_connect_rtt(
+    outer: &OuterNetwork,
+    host: &str,
+    port: u16,
+    timeout_secs: u64,
+) -> Option<u64> {
     let Ok(addrs) = outer.outer_socket_addrs(host, port).await else {
-        return false;
+        return None;
     };
     let dur = Duration::from_secs(timeout_secs.max(2));
     for sa in addrs.into_iter().take(4) {
-        if timeout(dur, TcpStream::connect(sa))
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            .is_some()
-        {
-            return true;
+        let t0 = Instant::now();
+        if let Ok(Ok(stream)) = timeout(dur, TcpStream::connect(sa)).await {
+            let rtt_ms = t0.elapsed().as_millis() as u64;
+            drop(stream);
+            return Some(rtt_ms.max(1));
         }
     }
-    false
+    None
+}
+
+pub async fn measure_node_tcp_rtt(
+    outer: &OuterNetwork,
+    node: &Node,
+    timeout_secs: u64,
+) -> (u64, String) {
+    if !node.transport_is_tcp() {
+        return (0, "udp".to_string());
+    }
+    let host = if node.remote_host.is_empty() {
+        &node.ip
+    } else {
+        &node.remote_host
+    };
+    let port = if node.remote_port == 0 {
+        1194
+    } else {
+        node.remote_port
+    };
+    match tcp_connect_rtt(outer, host, port, timeout_secs).await {
+        Some(ms) => (ms, "ok".to_string()),
+        None => (0, "fail".to_string()),
+    }
+}
+
+pub async fn tcp_prescreen(outer: &OuterNetwork, host: &str, port: u16, timeout_secs: u64) -> bool {
+    tcp_connect_rtt(outer, host, port, timeout_secs)
+        .await
+        .is_some()
 }
 
 /// Shared helper used by probe tasks AND (with keep alive handled by caller) initial dial validation.
@@ -451,4 +479,82 @@ pub async fn start_persistent_openvpn(
 
 fn work_dir_for(paths: &Paths, dev: &str) -> PathBuf {
     paths.runtime_dir().join(dev)
+}
+
+#[cfg(test)]
+mod tcp_rtt_tests {
+    use super::*;
+    use crate::config::NetworkSettings;
+
+    fn test_node(ip: &str, port: u16, proto: &str) -> Node {
+        Node {
+            id: format!("{ip}_{port}"),
+            country: String::new(),
+            country_short: String::new(),
+            host_name: String::new(),
+            ip: ip.to_string(),
+            score: 0,
+            ping: 7,
+            speed: 0,
+            sessions: 0,
+            owner: String::new(),
+            asn: String::new(),
+            as_name: String::new(),
+            location: String::new(),
+            ip_type: String::new(),
+            quality: String::new(),
+            is_proxy: false,
+            is_hosting: false,
+            is_mobile: false,
+            geo_country_short: String::new(),
+            ip_type_reason: String::new(),
+            latency_ms: 7,
+            tcp_rtt_ms: 0,
+            tcp_rtt_status: String::new(),
+            tcp_rtt_at: 0.0,
+            probe_exit_ip: String::new(),
+            proto: proto.to_string(),
+            remote_host: ip.to_string(),
+            remote_port: port,
+            config_file: String::new(),
+            config_text: String::new(),
+            fetched_at: 0.0,
+            probe_status: "not_checked".to_string(),
+            probe_message: String::new(),
+            probed_at: 0.0,
+        }
+    }
+
+    #[tokio::test]
+    async fn measures_real_tcp_rtt_and_handles_udp_and_closed_port() {
+        let outer = OuterNetwork::from_settings(&NetworkSettings {
+            mode: "dualstack".to_string(),
+            ..Default::default()
+        });
+        let listener = tokio::net::TcpListener::bind("::1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept_task = tokio::spawn(async move {
+            if let Ok((s, _)) = listener.accept().await {
+                drop(s);
+            }
+        });
+        let n = test_node("::1", addr.port(), "tcp");
+        let (rtt, status) = measure_node_tcp_rtt(&outer, &n, 2).await;
+        assert_eq!(status, "ok");
+        assert!(rtt >= 1);
+
+        let closed_listener = std::net::TcpListener::bind("::1:0").unwrap();
+        let closed_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+        let closed_node = test_node("::1", closed_port, "tcp");
+        let (rtt_fail, status_fail) = measure_node_tcp_rtt(&outer, &closed_node, 2).await;
+        assert_eq!(status_fail, "fail");
+        assert_eq!(rtt_fail, 0);
+
+        let udp_node = test_node("::1", addr.port(), "udp");
+        let (rtt_udp, status_udp) = measure_node_tcp_rtt(&outer, &udp_node, 2).await;
+        assert_eq!(status_udp, "udp");
+        assert_eq!(rtt_udp, 0);
+        accept_task.abort();
+    }
 }

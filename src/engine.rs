@@ -580,6 +580,11 @@ impl Engine {
                     n.probe_exit_ip = old.probe_exit_ip.clone();
                     n.latency_ms = old.latency_ms;
                 }
+                if old.tcp_rtt_at > 0.0 {
+                    n.tcp_rtt_ms = old.tcp_rtt_ms;
+                    n.tcp_rtt_status = old.tcp_rtt_status.clone();
+                    n.tcp_rtt_at = old.tcp_rtt_at;
+                }
             }
             merged.push(n);
         }
@@ -700,6 +705,74 @@ impl Engine {
         let n = self.probe_nodes_internal(ids, limit, true).await?;
         self.persist_nodes().await;
         Ok(n)
+    }
+
+    pub async fn measure_tcp_rtt_batch(&self, ids: Vec<String>) -> Vec<serde_json::Value> {
+        let mut seen = HashSet::new();
+        let ordered_ids: Vec<String> = ids
+            .into_iter()
+            .filter(|id| !id.trim().is_empty() && seen.insert(id.clone()))
+            .take(50)
+            .collect();
+        if ordered_ids.is_empty() {
+            return Vec::new();
+        }
+        let wanted: HashSet<&str> = ordered_ids.iter().map(String::as_str).collect();
+        let to_test: Vec<Node> = {
+            let nodes = self.nodes.read().await;
+            nodes
+                .iter()
+                .filter(|n| wanted.contains(n.id.as_str()))
+                .cloned()
+                .collect()
+        };
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(24));
+        let outer = self.outer.clone();
+        let mut set = tokio::task::JoinSet::new();
+        for n in to_test {
+            let sem_c = sem.clone();
+            let outer_c = outer.clone();
+            set.spawn(async move {
+                let Ok(_permit) = sem_c.acquire_owned().await else {
+                    return None;
+                };
+                let measured = tokio::time::timeout(
+                    std::time::Duration::from_secs(7),
+                    crate::probe::measure_node_tcp_rtt(&outer_c, &n, 3),
+                )
+                .await
+                .unwrap_or_else(|_| (0, "fail".to_string()));
+                Some((n.id, measured.0, measured.1, crate::models::now_ts()))
+            });
+        }
+        let mut results: HashMap<String, (u64, String, f64)> = HashMap::new();
+        while let Some(Ok(Some((id, rtt_ms, status, at)))) = set.join_next().await {
+            results.insert(id, (rtt_ms, status, at));
+        }
+        {
+            let mut nodes = self.nodes.write().await;
+            for n in nodes.iter_mut() {
+                if let Some((rtt_ms, status, at)) = results.get(&n.id) {
+                    n.tcp_rtt_ms = *rtt_ms;
+                    n.tcp_rtt_status = status.clone();
+                    n.tcp_rtt_at = *at;
+                }
+            }
+        }
+        self.persist_nodes().await;
+        ordered_ids
+            .into_iter()
+            .filter_map(|id| {
+                results.get(&id).map(|(rtt_ms, status, at)| {
+                    serde_json::json!({
+                        "id": id,
+                        "tcp_rtt_ms": rtt_ms,
+                        "tcp_rtt_status": status,
+                        "tcp_rtt_at": at,
+                    })
+                })
+            })
+            .collect()
     }
 
     async fn probe_nodes_internal(
@@ -829,6 +902,9 @@ impl Engine {
                     dst.probe_message = result.probe_message;
                     dst.probe_exit_ip = result.probe_exit_ip;
                     dst.latency_ms = result.latency_ms;
+                    dst.tcp_rtt_ms = result.tcp_rtt_ms;
+                    dst.tcp_rtt_status = result.tcp_rtt_status.clone();
+                    dst.tcp_rtt_at = result.tcp_rtt_at;
                     dst.probed_at = result.probed_at;
                 }
             });

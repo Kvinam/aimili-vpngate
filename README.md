@@ -61,6 +61,14 @@ sudo ./install.sh --binary ./aimili --noninteractive
 2. 多出口：在面板「多出口面板」新增槽位并设置国家、住宅/机房或 ISP。点击「3x-ui 出站导出」复制 `outbounds` 合并进 Xray 配置并把 `routing.rules` 的 `inboundTag` 改为实际入站标签，或按 `slots_meta` 的 `127.0.0.1:端口` 逐个添加 Socks 出站。
 3. 若配置了代理认证，导出的 socks outbound 会自动附带 `users` 用户名密码。
 
+## 节点延迟说明
+
+节点列表的延迟列区分三种来源，避免被 VPNGate CSV 自报的低 Ping 误导：
+
+- **TCP 实测**：你服务器到节点 `IP:端口` 的真实 TCP 握手耗时（纯 IPv6/DNS64 环境下自动走已验证的 NAT64 前缀）。点击「快速测本页 TCP 延迟」秒级测完当前页，或在每次 OpenVPN 预筛/复测时自动记录。
+- **隧道实测**：节点 `probe_status = available` 时显示，是通过 OpenVPN 隧道实测出口接口（ipify / ip.sb / ipinfo）的请求耗时（含隧道内 DNS 与 HTTP 往返）。主连接卡片的「隧道延迟」同理。
+- **CSV 参考**：未实测节点旁灰色小字 `CSV参考 xx ms`，来自 VPNGate CSV 的 `Ping` 字段（测量点通常是 VPNGate 侧而非你的 VPS，且可能已过期），仅供参考，不参与「可用」状态判定。状态列「未检测 / 可用 / 不可用」只由真实 OpenVPN 探测决定。
+
 ## 管理命令
 
 面板默认只监听 `127.0.0.1:8787`（回环信任免登录，非回环强制登录）。本地浏览器可通过 SSH 本地端口转发访问面板。
