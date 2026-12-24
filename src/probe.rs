@@ -272,25 +272,45 @@ impl ProbeMessage for Node {
     }
 }
 
+/// Concurrent TCP connect race across up to 4 candidate socket addresses.
+/// timeout_secs is the TOTAL wall-time budget (including DNS/NAT64 resolution).
+/// Dropping the JoinSet on first success or outer timeout aborts all remaining attempts immediately.
 pub async fn tcp_connect_rtt(
     outer: &OuterNetwork,
     host: &str,
     port: u16,
     timeout_secs: u64,
 ) -> Option<u64> {
-    let Ok(addrs) = outer.outer_socket_addrs(host, port).await else {
-        return None;
-    };
     let dur = Duration::from_secs(timeout_secs.max(2));
-    for sa in addrs.into_iter().take(4) {
-        let t0 = Instant::now();
-        if let Ok(Ok(stream)) = timeout(dur, TcpStream::connect(sa)).await {
-            let rtt_ms = t0.elapsed().as_millis() as u64;
-            drop(stream);
-            return Some(rtt_ms.max(1));
+    timeout(dur, async {
+        let addrs = outer.outer_socket_addrs(host, port).await.ok()?;
+        if addrs.is_empty() {
+            return None;
         }
-    }
-    None
+        let mut set = tokio::task::JoinSet::new();
+        for sa in addrs.into_iter().take(4) {
+            set.spawn(async move {
+                let t0 = Instant::now();
+                match TcpStream::connect(sa).await {
+                    Ok(stream) => {
+                        let ms = t0.elapsed().as_millis() as u64;
+                        drop(stream);
+                        Some(ms)
+                    }
+                    Err(_) => None,
+                }
+            });
+        }
+        while let Some(joined) = set.join_next().await {
+            if let Ok(Some(ms)) = joined {
+                return Some(ms.max(1));
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 pub async fn measure_node_tcp_rtt(

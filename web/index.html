@@ -226,6 +226,8 @@ label { display: block; font-size: 12px; font-weight: 500; color: var(--muted); 
 .field-btn { display: flex; align-items: flex-end; }
 .field-btn .btn { min-height: 36px; }
 .form-row { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; }
+.form-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; }
+@media (max-width: 560px) { .form-grid-2 { grid-template-columns: 1fr; } }
 .node-filter-grid { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr 1.4fr; gap: 12px; }
 .inline-pair { display: flex; gap: 8px; align-items: center; }
 
@@ -665,11 +667,14 @@ body.auth-locked > header, body.auth-locked > main {
     <div class="card">
       <h2><span class="title-wrap"><span class="h-ico amber"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18M2 12h20"/></svg></span>DNS64 / NAT64 网络适配</span></h2>
       <div id="dns-info"></div>
-      <div class="form-row" style="margin-top:8px">
+      <div class="form-grid-2" style="margin-top:8px">
         <div class="field"><label>网络模式</label>
           <select id="net-mode"><option value="auto">auto（自动检测）</option><option value="ipv6_only">ipv6_only（强制 NAT64）</option><option value="dualstack">dualstack（原生双栈）</option></select>
         </div>
         <div class="field"><label>OpenVPN 握手超时（秒）</label><input id="net-ready-timeout" type="number" min="8" max="120"></div>
+        <div class="field"><label>并发探测数（1–8）</label><input id="net-probe-workers" type="number" min="1" max="8" step="1">
+          <div class="small-note" style="margin-top:4px;font-size:11px">保存后立即生效，无需重启服务（1核1G 建议 4–6）</div>
+        </div>
         <div class="field field-btn"><button class="btn primary" onclick="saveNetworkSettings()">保存网络参数</button></div>
       </div>
     </div>
@@ -853,7 +858,7 @@ function renderHeaderAndMain(d) {
   const ns = d.node_stats || {};
   const pendingCnt = (ns.pending != null) ? ns.pending : ((ns.testing || 0) + (ns.not_checked || 0));
   $('node-count-info').textContent = '共 ' + (ns.total || 0) + ' 个 · 可用 ' + (ns.available || 0) + ' · 检测中 ' + pendingCnt + ' · 住宅/移动 ' + (ns.residential || 0) + ' · 机房 ' + (ns.hosting || 0);
-  $('node-count-info').title = '「检测中」数量包含正在检测的节点与尚未检测（未检测）的节点';
+  $('node-count-info').title = '正在检测 ' + (ns.testing || 0) + ' · 排队中 ' + (ns.queued || 0) + ' · 未检测 ' + (ns.not_checked || 0) + '（汇总「检测中」包含这三类未完成探测的节点）';
   const me = (d.settings && d.settings.multi_exit) || {};
   const msCount = (d.exit_slots && d.exit_slots.config && d.exit_slots.config.count) || 0;
   setValIfClean('ms-count', msCount);
@@ -886,6 +891,7 @@ function renderNetwork(d) {
   const ov = (d.settings && d.settings.openvpn) || {};
   setValIfClean('net-mode', s.mode || 'auto');
   setValIfClean('net-ready-timeout', ov.ready_timeout_secs || 25);
+  setValIfClean('net-probe-workers', ov.probe_workers || 4);
   setValIfClean('ui-user', ((d.settings && d.settings.ui) || {}).username || 'admin');
 }
 
@@ -1183,6 +1189,7 @@ function renderNodeTable() {
     const isTcp = (n.proto || '').includes('tcp');
     const stBadge = n.probe_status === 'available' ? '<span class="badge b-green">可用</span>'
       : n.probe_status === 'testing' ? '<span class="badge b-blue">检测中</span>'
+      : n.probe_status === 'queued' ? '<span class="badge b-amber">排队中</span>'
       : n.probe_status === 'unavailable' ? '<span class="badge b-red">不可用</span>'
       : '<span class="badge b-gray">未检测</span>';
     const probedTime = n.probed_at ? new Date(n.probed_at * 1000).toLocaleString() : '';
@@ -1320,11 +1327,13 @@ async function clearLogs() {
   else toast((r && r.error) || '清空失败', true);
 }
 async function saveNetworkSettings() {
+  const pw = Math.max(1, Math.min(8, Number($('net-probe-workers').value || 4)));
   const r = await api('/api/update_settings', {
     network_mode: $('net-mode').value,
     ready_timeout_secs: Number($('net-ready-timeout').value || 25),
+    probe_workers: pw,
   });
-  if (r.ok) { clearDirty(['net-mode', 'net-ready-timeout']); toast('网络参数已保存'); }
+  if (r.ok) { clearDirty(['net-mode', 'net-ready-timeout', 'net-probe-workers']); toast('网络参数已保存（并发探测数已即时生效）'); }
   else toast(r.error || '保存失败', true);
   refreshSummary();
 }

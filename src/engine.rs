@@ -67,6 +67,8 @@ pub struct Engine {
     pub slot_bad_nodes: Mutex<HashMap<String, f64>>,
     pub supervise_busy: AtomicBool,
     pub probe_busy: AtomicBool,
+    pub probe_sem: Arc<tokio::sync::Semaphore>,
+    pub probe_sem_target: Mutex<usize>,
     pub feed_busy: AtomicBool,
     pub used_test_tuns: Arc<Mutex<HashSet<u32>>>,
     pub last_targeted_probe_epoch: AtomicU64,
@@ -156,9 +158,14 @@ impl Engine {
                 }
             }
             if n.config_text.is_empty()
+                || matches!(n.probe_status.as_str(), "testing" | "queued")
                 || (n.probe_status == "available" && now_ts() - n.probed_at >= 300.0)
             {
                 n.probe_status = "not_checked".to_string();
+                if matches!(n.probe_message.as_str(), "正在检测中…" | "排队等待检测…")
+                {
+                    n.probe_message.clear();
+                }
             }
         }
         classifier.apply_cached_to_nodes(&mut nodes);
@@ -168,6 +175,7 @@ impl Engine {
         main_init.status = "disconnected".to_string();
 
         let cli_token = ensure_cli_token_file(&paths.data_dir);
+        let init_probe_workers = settings.openvpn.probe_workers.clamp(1, 16);
         let engine = Arc::new(Self {
             cli_token,
             me: std::sync::OnceLock::new(),
@@ -194,6 +202,8 @@ impl Engine {
             slot_bad_nodes: Mutex::new(HashMap::new()),
             supervise_busy: AtomicBool::new(false),
             probe_busy: AtomicBool::new(false),
+            probe_sem: Arc::new(tokio::sync::Semaphore::new(init_probe_workers)),
+            probe_sem_target: Mutex::new(init_probe_workers),
             feed_busy: AtomicBool::new(false),
             used_test_tuns: Arc::new(Mutex::new(HashSet::new())),
             last_targeted_probe_epoch: AtomicU64::new(0),
@@ -697,7 +707,8 @@ impl Engine {
         let nodes = self.nodes.read().await;
         nodes.iter().any(|n| {
             n.probe_status == "not_checked"
-                || (n.probe_status != "testing" && now - n.probed_at > 1200.0)
+                || (!matches!(n.probe_status.as_str(), "testing" | "queued")
+                    && now - n.probed_at > 1200.0)
         })
     }
 
@@ -738,7 +749,7 @@ impl Engine {
                 };
                 let measured = tokio::time::timeout(
                     std::time::Duration::from_secs(7),
-                    crate::probe::measure_node_tcp_rtt(&outer_c, &n, 3),
+                    crate::probe::measure_node_tcp_rtt(&outer_c, &n, 5),
                 )
                 .await
                 .unwrap_or_else(|_| (0, "fail".to_string()));
@@ -841,15 +852,17 @@ impl Engine {
                     if !prefer_hosting && hosting_picked < hosting_quota && n.ip_type == "hosting" {
                         continue;
                     }
-                    if n.probe_status == "testing" || busy_node_ids.contains(&n.id) {
+                    if matches!(n.probe_status.as_str(), "testing" | "queued")
+                        || busy_node_ids.contains(&n.id)
+                    {
                         continue;
                     }
                     if !explicit && n.probe_status == "available" && now - n.probed_at < 1200.0 {
                         continue;
                     }
                     let is_host = n.ip_type == "hosting";
-                    n.probe_status = "testing".to_string();
-                    n.probe_message = "正在检测中…".to_string();
+                    n.probe_status = "queued".to_string();
+                    n.probe_message = "排队等待检测…".to_string();
                     if prefer_hosting && is_host {
                         hosting_picked += 1;
                     }
@@ -878,13 +891,12 @@ impl Engine {
             auth_password: s.openvpn.password.clone(),
             ready_timeout_secs: s.openvpn.ready_timeout_secs,
             connect_timeout_secs: s.openvpn.connect_timeout_secs,
-            tcp_prescreen_secs: 4,
+            tcp_prescreen_secs: 5,
             owner_id: self.owner_id.clone(),
             used_test_tuns: self.used_test_tuns.clone(),
             default_tunnel_dns: Arc::new(Mutex::new(default_dns)),
         };
-        let workers = s.openvpn.probe_workers.max(1);
-        let sem = Arc::new(tokio::sync::Semaphore::new(workers));
+        let sem = self.probe_sem.clone();
         let nodes_arc = self.nodes.clone();
         let mut set = JoinSet::new();
         for n in to_probe {
@@ -895,6 +907,13 @@ impl Engine {
                 let Ok(_permit) = sem_c.acquire_owned().await else {
                     return;
                 };
+                {
+                    let mut list = nodes_c.write().await;
+                    if let Some(dst) = list.iter_mut().find(|x| x.id == n.id) {
+                        dst.probe_status = "testing".to_string();
+                        dst.probe_message = "正在检测中…".to_string();
+                    }
+                }
                 let result = probe_single_node(&ctx_c, n).await;
                 let mut list = nodes_c.write().await;
                 if let Some(dst) = list.iter_mut().find(|x| x.id == result.id) {
@@ -2404,7 +2423,10 @@ impl Engine {
                         } else {
                             n.ip_type == "residential" || n.ip_type == "mobile"
                         };
-                        matches_ty && n.probe_status != "available" && n.probe_status != "testing"
+                        matches_ty
+                            && n.probe_status != "available"
+                            && n.probe_status != "testing"
+                            && n.probe_status != "queued"
                     })
                     .collect();
                 cands.sort_by(|a, b| {
@@ -2551,6 +2573,27 @@ impl Engine {
         Ok(())
     }
 
+    fn sync_probe_workers(&self, desired_raw: usize) {
+        let desired = desired_raw.clamp(1, 16);
+        let mut cur = self.probe_sem_target.lock().unwrap();
+        let last = *cur;
+        if desired == last {
+            return;
+        }
+        if desired > last {
+            self.probe_sem.add_permits(desired - last);
+        } else {
+            let dec = (last - desired) as u32;
+            let sem = self.probe_sem.clone();
+            tokio::spawn(async move {
+                if let Ok(p) = sem.acquire_many(dec).await {
+                    std::mem::forget(p);
+                }
+            });
+        }
+        *cur = desired;
+    }
+
     pub async fn update_general_settings(&self, payload: &Value) -> Result<Value> {
         let before = self.get_settings().await;
         self.update_settings(|s| {
@@ -2585,6 +2628,9 @@ impl Engine {
             if let Some(t) = payload.get("ready_timeout_secs").and_then(|v| v.as_u64()) {
                 s.openvpn.ready_timeout_secs = t.clamp(8, 120);
             }
+            if let Some(w) = payload.get("probe_workers").and_then(|v| v.as_u64()) {
+                s.openvpn.probe_workers = (w as usize).clamp(1, 8);
+            }
             if let Some(t) = payload
                 .get("api_fetch_timeout_secs")
                 .and_then(|v| v.as_u64())
@@ -2599,6 +2645,7 @@ impl Engine {
         })
         .await?;
         let after = self.get_settings().await;
+        self.sync_probe_workers(after.openvpn.probe_workers);
         if before.proxy.main_port != after.proxy.main_port
             || before.proxy.main_host != after.proxy.main_host
         {
@@ -2620,6 +2667,7 @@ impl Engine {
             .iter()
             .filter(|n| n.probe_status == "not_checked")
             .count();
+        let queued = nodes.iter().filter(|n| n.probe_status == "queued").count();
         let residential = nodes
             .iter()
             .filter(|n| n.ip_type == "residential" || n.ip_type == "mobile")
@@ -2659,7 +2707,8 @@ impl Engine {
                 "available": available,
                 "testing": testing,
                 "not_checked": not_checked,
-                "pending": testing + not_checked,
+                "queued": queued,
+                "pending": testing + queued + not_checked,
                 "residential": residential,
                 "hosting": hosting,
             },
