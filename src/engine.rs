@@ -2616,6 +2616,10 @@ impl Engine {
             .filter(|n| n.probe_status == "available")
             .count();
         let testing = nodes.iter().filter(|n| n.probe_status == "testing").count();
+        let not_checked = nodes
+            .iter()
+            .filter(|n| n.probe_status == "not_checked")
+            .count();
         let residential = nodes
             .iter()
             .filter(|n| n.ip_type == "residential" || n.ip_type == "mobile")
@@ -2654,6 +2658,8 @@ impl Engine {
                 "total": total,
                 "available": available,
                 "testing": testing,
+                "not_checked": not_checked,
+                "pending": testing + not_checked,
                 "residential": residential,
                 "hosting": hosting,
             },

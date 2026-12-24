@@ -323,7 +323,10 @@ fn print_summary(v: &serde_json::Value, ui_port: u16) {
             "【节点池】 总数={} 可用={} 检测中={} 住宅/移动={} 机房={}",
             ns.get("total").and_then(|x| x.as_u64()).unwrap_or(0),
             ns.get("available").and_then(|x| x.as_u64()).unwrap_or(0),
-            ns.get("testing").and_then(|x| x.as_u64()).unwrap_or(0),
+            ns.get("pending")
+                .or_else(|| ns.get("testing"))
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0),
             ns.get("residential").and_then(|x| x.as_u64()).unwrap_or(0),
             ns.get("hosting").and_then(|x| x.as_u64()).unwrap_or(0)
         );

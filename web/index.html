@@ -851,7 +851,9 @@ function renderHeaderAndMain(d) {
     </div>`;
   $('scan-info').textContent = ((d.scan && d.scan.message) || '') + ' · 订阅与节点池维护在后台自动运行';
   const ns = d.node_stats || {};
-  $('node-count-info').textContent = `共 ${ns.total || 0} 个 · 可用 ${ns.available || 0} · 检测中 ${ns.testing || 0} · 住宅/移动 ${ns.residential || 0} · 机房 ${ns.hosting || 0}`;
+  const pendingCnt = (ns.pending != null) ? ns.pending : ((ns.testing || 0) + (ns.not_checked || 0));
+  $('node-count-info').textContent = '共 ' + (ns.total || 0) + ' 个 · 可用 ' + (ns.available || 0) + ' · 检测中 ' + pendingCnt + ' · 住宅/移动 ' + (ns.residential || 0) + ' · 机房 ' + (ns.hosting || 0);
+  $('node-count-info').title = '「检测中」数量包含正在检测的节点与尚未检测（未检测）的节点';
   const me = (d.settings && d.settings.multi_exit) || {};
   const msCount = (d.exit_slots && d.exit_slots.config && d.exit_slots.config.count) || 0;
   setValIfClean('ms-count', msCount);
