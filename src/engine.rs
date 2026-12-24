@@ -30,7 +30,7 @@ use crate::routing::{RoutingManager, RoutingPlan};
 use crate::util::{atomic_write, random_hex};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -39,13 +39,7 @@ use std::time::Duration;
 use tokio::sync::{watch, RwLock};
 use tokio::task::JoinSet;
 
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct LogItem {
-    pub time: f64,
-    pub level: String,
-    pub source: String,
-    pub message: String,
-}
+pub use crate::logging::LogItem;
 
 pub struct Engine {
     pub cli_token: String,
@@ -77,7 +71,7 @@ pub struct Engine {
     pub used_test_tuns: Arc<Mutex<HashSet<u32>>>,
     pub last_targeted_probe_epoch: AtomicU64,
     pub scan_state: RwLock<Value>,
-    pub logs: Mutex<VecDeque<LogItem>>,
+    pub logs: crate::logging::SharedLogBuffer,
 }
 
 struct BusyFlagGuard<'a> {
@@ -125,7 +119,11 @@ pub fn socks5_url(host: &str, port: u16, auth: Option<&(String, String)>) -> Str
 }
 
 impl Engine {
-    pub async fn new(paths: Paths, settings: Settings) -> Result<Arc<Self>> {
+    pub async fn new(
+        paths: Paths,
+        settings: Settings,
+        log_buffer: crate::logging::SharedLogBuffer,
+    ) -> Result<Arc<Self>> {
         paths.ensure_dirs()?;
         let outer = OuterNetwork::from_settings(&settings.network);
         let tunnel_resolver = TunnelResolver::new();
@@ -198,7 +196,7 @@ impl Engine {
             used_test_tuns: Arc::new(Mutex::new(HashSet::new())),
             last_targeted_probe_epoch: AtomicU64::new(0),
             scan_state: RwLock::new(json!({"phase": "init", "message": "初始化完成"})),
-            logs: Mutex::new(VecDeque::with_capacity(1000)),
+            logs: log_buffer,
         });
         engine.log(
             "INFO",
@@ -215,22 +213,11 @@ impl Engine {
     }
 
     pub fn log(&self, level: &str, source: &str, message: &str) {
-        let short: String = message.chars().take(500).collect();
-        {
-            let mut l = self.logs.lock().unwrap();
-            if l.len() >= 1000 {
-                l.pop_front();
-            }
-            l.push_back(LogItem {
-                time: now_ts(),
-                level: level.to_string(),
-                source: source.to_string(),
-                message: short.clone(),
-            });
-        }
+        let short: String = message.chars().take(800).collect();
         match level {
             "ERROR" => tracing::error!(source = source, "{}", short),
-            "WARNING" => tracing::warn!(source = source, "{}", short),
+            "WARNING" | "WARN" => tracing::warn!(source = source, "{}", short),
+            "DEBUG" => tracing::debug!(source = source, "{}", short),
             _ => tracing::info!(source = source, "{}", short),
         }
     }

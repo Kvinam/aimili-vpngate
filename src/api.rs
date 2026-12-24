@@ -399,8 +399,16 @@ async fn h_update_settings(State(st): State<ApiState>, Json(body): Json<Value>) 
     biz_result(st.engine.update_general_settings(&body).await)
 }
 
-async fn h_logs(State(st): State<ApiState>) -> Json<Value> {
-    Json(json!({"ok": true, "logs": st.engine.recent_logs(300)}))
+async fn h_logs(
+    State(st): State<ApiState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(200)
+        .min(1000);
+    Json(json!({"ok": true, "logs": st.engine.recent_logs(limit)}))
 }
 
 async fn h_clear_logs(State(st): State<ApiState>) -> Json<Value> {

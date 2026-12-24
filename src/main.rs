@@ -11,6 +11,8 @@ use clap::Parser;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::watch;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<()> {
@@ -38,12 +40,17 @@ async fn main() -> Result<()> {
             "info,hyper=warn,hyper_util=warn,rustls=warn,reqwest=warn",
         )
     });
+    let shared_logs = aimili::logging::new_shared_log_buffer();
     if matches!(cli.command, Some(Commands::Run) | None) {
         let mw = aimili::logging::DualMakeWriter::new(&paths_for(&cli).data_dir);
-        tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .with_target(false)
-            .with_writer(mw)
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_target(false)
+                    .with_writer(mw),
+            )
+            .with(aimili::logging::RingBufferLayer::new(shared_logs.clone()))
             .init();
     } else {
         tracing_subscriber::fmt()
@@ -51,8 +58,9 @@ async fn main() -> Result<()> {
             .with_target(false)
             .init();
     }
+
     match &cli.command {
-        Some(Commands::Run) | None => run_daemon(&cli).await,
+        Some(Commands::Run) | None => run_daemon(&cli, shared_logs).await,
         Some(Commands::MlMenu) => interactive_menu(&cli).await,
         Some(Commands::Status) => cmd_status(&cli).await,
         Some(Commands::Selfcheck) => {
@@ -110,7 +118,7 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn run_daemon(cli: &Cli) -> Result<()> {
+async fn run_daemon(cli: &Cli, log_buffer: aimili::logging::SharedLogBuffer) -> Result<()> {
     let paths = paths_for(cli);
     paths.ensure_dirs()?;
     let mut settings = paths.load_settings()?;
@@ -127,7 +135,7 @@ async fn run_daemon(cli: &Cli) -> Result<()> {
         ui_addr
     );
 
-    let engine = Engine::new(paths.clone(), settings.clone()).await?;
+    let engine = Engine::new(paths.clone(), settings.clone(), log_buffer).await?;
     if engine.outer.is_ipv6_only() {
         let _ = engine.outer.ensure_discovered(true).await;
         let info = engine.outer.info_json().await;

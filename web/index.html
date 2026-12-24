@@ -807,10 +807,10 @@ async function show3xui() {
   openModal('3x-ui / Xray 多出口出站配置', html, txt);
 }
 async function showLogs() {
-  const r = await api('/api/logs');
+  const r = await api('/api/logs?limit=200');
   const logs = r.logs || [];
-  const lines = logs.map(l => `[${new Date((l.time || 0) * 1000).toLocaleTimeString()}] [${l.level}] [${l.source}] ${l.message}`).join('\n');
-  openModal('运行日志（最近 300 条，新日志在底部）', `<pre>${esc(lines || '暂无日志')}</pre>`, lines);
+  const lines = logs.map(l => l.raw || `[${l.level}] [${l.source}] ${l.message}`).join('\n');
+  openModal('运行日志（最近 200 条，与 ml 菜单第 3 项同源）', `<pre>${esc(lines || '暂无日志')}</pre>`, lines);
   const bar = document.querySelector('#modal .modal-head .toolbar');
   if (bar && !$('modal-log-clear-btn')) {
     const btn = document.createElement('button');

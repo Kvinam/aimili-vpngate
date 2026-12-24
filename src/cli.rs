@@ -599,6 +599,22 @@ pub async fn cmd_logs(lines: usize, follow: bool, clear: bool, cli: &Cli) -> Res
         return Ok(());
     }
 
+    // Non-follow: prefer the exact same in-memory log buffer as Web UI so output lines match 1:1.
+    if !follow {
+        let settings = paths.load_settings()?;
+        let api_url = format!("/api/logs?limit={}", lines.clamp(1, 1000));
+        if let Ok(v) = local_api_call(&settings, &paths.data_dir, "GET", &api_url, None).await {
+            if let Some(arr) = v.get("logs").and_then(|x| x.as_array()) {
+                for item in arr {
+                    if let Some(raw) = item.get("raw").and_then(|r| r.as_str()) {
+                        println!("{}", raw);
+                    }
+                }
+                return Ok(());
+            }
+        }
+    }
+
     if log_path.exists() {
         let mut cmd = tokio::process::Command::new("tail");
         cmd.arg("-n").arg(lines.to_string());
@@ -668,7 +684,7 @@ pub async fn interactive_menu(cli: &Cli) -> Result<()> {
         println!("\n================ AimiliVPN 管理菜单 (ml) ================");
         println!(" 1) 查看运行状态");
         println!(" 2) 重启服务");
-        println!(" 3) 查看日志（最近 100 行）");
+        println!(" 3) 查看日志（最近 200 条）");
         println!(" 4) 修改管理面板密码");
         println!(" 5) 多出口自检");
         println!(" 6) 打印主代理与槽位代理地址");
@@ -689,7 +705,7 @@ pub async fn interactive_menu(cli: &Cli) -> Result<()> {
                 println!("服务已重启");
             }
             "3" => {
-                cmd_logs(100, false, false, cli).await?;
+                cmd_logs(200, false, false, cli).await?;
             }
             "4" => {
                 cmd_password(cli, None, None).await?;
