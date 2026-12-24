@@ -147,7 +147,6 @@ pub async fn uninstall_aimili(purge: bool, assume_yes: bool) -> Result<bool> {
                 CONF_DIR_PATH, DATA_DIR_PATH
             );
         }
-        println!("不会触碰 x-ui、xray、nginx 或其他非本程序的进程与配置。");
         print!("确认执行卸载？请输入 yes 继续: ");
         let _ = io::stdout().flush();
         let mut line = String::new();
@@ -204,7 +203,7 @@ pub async fn uninstall_aimili(purge: bool, assume_yes: bool) -> Result<bool> {
         );
     }
 
-    println!("[5/5] 卸载完成。现有 x-ui / 网络配置未做任何修改。");
+    println!("[5/5] 卸载完成。");
     Ok(true)
 }
 

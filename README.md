@@ -25,15 +25,27 @@
 
 ## 安装（Linux x86_64 + systemd）
 
-需要 root 权限与 `/dev/net/tun`。脚本会自动检查并安装缺失的 `openvpn`、`iproute2`、`ca-certificates` 系统基础组件。
+需要 root 权限与 `/dev/net/tun`。安装脚本会自动检查并安装缺失的 `openvpn`、`iproute2`、`ca-certificates` 系统组件，并自动选择空闲面板与代理端口。
 
-方式一：下载 Release 的一键安装脚本 `install.sh` 后，以 root 权限执行安装（可用 `install.sh --help` 查看全部参数）。
+方式一：一行命令安装（以 root 执行，非 root 用户可在 `bash` 前加 `sudo`）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Kvinam/aimili-vpngate/main/install.sh | bash
+```
+
+非交互自动安装（可附加 `--slots`、`--ui-port` 等参数）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Kvinam/aimili-vpngate/main/install.sh | bash -s -- --noninteractive
+```
 
 方式二：使用本地编译好的静态二进制安装：
 
-    ./install.sh --binary ./aimili --slots 3 --noninteractive
+```bash
+sudo ./install.sh --binary ./aimili --slots 3 --noninteractive
+```
 
-支持参数：`--repo`、`--version`、`--ui-host`（默认 `127.0.0.1`）、`--ui-port`（默认从 8787 起选空闲端口）、`--proxy-port`（默认从 7928 起）、`--slots`、`--uninstall`（保留配置卸载）和 `--purge`（彻底卸载清理）。
+其他参数：`--repo`（默认 `Kvinam/aimili-vpngate`）、`--version`（指定 Release tag，默认最新）、`--ui-host`（默认 `127.0.0.1`）、`--ui-port`、`--proxy-port`、`--uninstall`（保留配置卸载）、`--purge`（彻底卸载）。也可用 `ml uninstall` 在交互菜单或直接子命令卸载。
 
 ## 与 3x-ui 同机使用
 
