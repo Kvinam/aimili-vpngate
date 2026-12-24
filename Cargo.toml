@@ -1,6 +1,6 @@
 [package]
 name = "aimili"
-version = "3.0.0-alpha.14"
+version = "3.0.0-alpha.15"
 edition = "2021"
 rust-version = "1.80"
 description = "AimiliVPN Rust multi-exit VPNGate proxy gateway with native IPv6-only / DNS64 support"

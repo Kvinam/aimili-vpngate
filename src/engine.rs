@@ -1096,6 +1096,18 @@ impl Engine {
         let Ok(_op) = self.main_op_lock.try_lock() else {
             return Err(anyhow!("主连接正在连接或切换中，请稍后再试"));
         };
+        if !auto_call {
+            // Any explicit user connect (auto-pick or specific node) must re-enable supervision and
+            // persist it. Otherwise routing.enabled stays false and main_health_tick never recovers it.
+            self.update_settings(|s| {
+                s.routing.enabled = true;
+                if let Some(nid) = node_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    s.routing.mode = "fixed_ip".to_string();
+                    s.routing.fixed_node_id = nid.to_string();
+                }
+            })
+            .await?;
+        }
         let chosen: Node = if let Some(nid) =
             node_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
         {
@@ -1109,19 +1121,6 @@ impl Engine {
             ensure_config_text_for(&mut n);
             if n.config_text.is_empty() {
                 return Err(anyhow!("节点 {nid} 缺少 OpenVPN 配置，请先刷新节点"));
-            }
-            if !auto_call {
-                self.update_settings(|s| {
-                    s.routing.enabled = true;
-                    s.routing.mode = "fixed_ip".to_string();
-                    s.routing.fixed_node_id = nid.to_string();
-                })
-                .await?;
-            } else {
-                self.update_settings(|s| {
-                    s.routing.enabled = true;
-                })
-                .await?;
             }
             n
         } else {
@@ -1382,10 +1381,23 @@ impl Engine {
             if s.routing.auto_drift && s.routing.mode != "fixed_ip" {
                 self.log("WARNING", "Main", "主出口自动漂移到新节点…");
                 let _ = self.connect_main(None, true).await;
+            } else if !nid.is_empty() {
+                self.log(
+                    "WARNING",
+                    "Main",
+                    "主出口出口连续不通，正在重连当前节点（不切换节点）…",
+                );
+                {
+                    let mut st = self.main_state.write().await;
+                    st.message = "出口连续不通，正在重连当前节点…".to_string();
+                }
+                let _ = self.connect_main(Some(nid.clone()), true).await;
             } else {
-                let mut st = self.main_state.write().await;
-                st.message = "当前为主动固定节点（fixed_ip）且出口不通，请手动换 IP 或检查筛选条件"
-                    .to_string();
+                {
+                    let mut st = self.main_state.write().await;
+                    st.message = "出口连续不通，正在尝试重连…".to_string();
+                }
+                let _ = self.connect_main(None, true).await;
             }
         }
     }

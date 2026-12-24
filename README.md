@@ -61,6 +61,11 @@ sudo ./install.sh --binary ./aimili --noninteractive
 2. 多出口：在面板「多出口面板」新增槽位并设置国家、住宅/机房或 ISP。点击「3x-ui 出站导出」复制 `outbounds` 合并进 Xray 配置并把 `routing.rules` 的 `inboundTag` 改为实际入站标签，或按 `slots_meta` 的 `127.0.0.1:端口` 逐个添加 Socks 出站。
 3. 若配置了代理认证，导出的 socks outbound 会自动附带 `users` 用户名密码。
 
+## 主出口自动重连
+
+- 点击「连接主出口」「自动换节点 / 重连」或在节点列表点「主连接」，都会把 `[routing].enabled` 设为 `true` 并写入 `config.toml` 持久化；后台监督循环负责进程掉线自动重连、出口不通自动切换/重试，重启服务后也会自动拨号。
+- 点击「断开主连接」会明确把 `routing.enabled` 设为 `false` 并持久化，表示用户主动停用主出口：此时不会自动重连（重启服务也不会自动连），直到再次点击连接。
+
 ## 节点延迟说明
 
 节点列表的延迟列区分三种来源，避免被 VPNGate CSV 自报的低 Ping 误导：
