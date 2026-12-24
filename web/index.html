@@ -412,6 +412,31 @@ body.auth-locked > header, body.auth-locked > main {
   .modal-body { padding: 14px; }
   .header-inner .toolbar .btn { padding: 6px 10px; font-size: 12px; }
 }
+@keyframes slideInRight { from { transform: translateX(40px); opacity: .5; } to { transform: translateX(0); opacity: 1; } }
+.drawer-backdrop {
+  justify-content: flex-end;
+  align-items: stretch;
+  padding: 0;
+}
+.drawer-panel {
+  width: min(780px, 96vw); height: 100vh; height: 100dvh; max-height: none;
+  border-radius: 18px 0 0 18px; border-top: 0; border-right: 0; border-bottom: 0;
+  background: linear-gradient(180deg, #131f36 0%, #0d1729 100%);
+  display: flex; flex-direction: column;
+  box-shadow: -24px 0 80px -20px rgba(0,0,0,.85);
+  animation: slideInRight .24s cubic-bezier(.2,.8,.2,1);
+}
+.drawer-body { padding: 18px 20px; overflow-y: auto; flex: 1; }
+.drawer-body .card {
+  background: rgba(10, 17, 31, .72); box-shadow: none;
+  padding: 16px 18px; margin-bottom: 16px;
+}
+.drawer-body .card:last-child { margin-bottom: 4px; }
+@media (max-width: 860px) {
+  .drawer-body .form-row { grid-template-columns: 1fr; }
+  .drawer-panel { width: 100vw; border-radius: 0; border-left: 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
@@ -433,6 +458,7 @@ body.auth-locked > header, body.auth-locked > main {
       <button class="btn green" onclick="runSelfcheck()"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>多出口自检</button>
       <button class="btn primary" onclick="show3xui()"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>3x-ui 出站导出</button>
       <button class="btn" onclick="showLogs()"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>日志</button>
+      <button class="btn" title="DNS64/NAT64 网络参数、代理认证与面板账号密码设置" onclick="openSettingsDrawer()"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>网络与账号</button>
       <button class="btn sm" id="logout-btn" style="display:none" onclick="logout()">退出登录</button>
     </div>
   </div>
@@ -594,36 +620,6 @@ body.auth-locked > header, body.auth-locked > main {
     </div>
   </div>
 
-  <div class="grid-2">
-    <div class="card">
-      <h2><span class="title-wrap"><span class="h-ico amber"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18M2 12h20"/></svg></span>DNS64 / NAT64 网络适配</span></h2>
-      <div id="dns-info"></div>
-      <div class="form-row" style="margin-top:8px">
-        <div class="field"><label>网络模式</label>
-          <select id="net-mode"><option value="auto">auto（自动检测）</option><option value="ipv6_only">ipv6_only（强制 NAT64）</option><option value="dualstack">dualstack（原生双栈）</option></select>
-        </div>
-        <div class="field"><label>OpenVPN 握手超时（秒）</label><input id="net-ready-timeout" type="number" min="8" max="120"></div>
-        <div class="field field-btn"><button class="btn primary" onclick="saveNetworkSettings()">保存网络参数</button></div>
-      </div>
-    </div>
-    <div class="card">
-      <h2><span class="title-wrap"><span class="h-ico green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>代理安全与面板账号</span></h2>
-      <div class="sub">代理认证同时作用于主代理和所有槽位代理（默认留空不启用）。管理面板在非回环访问时强制登录；本机回环信任可在配置文件中调整。</div>
-      <div class="form-row">
-        <div class="field"><label>代理用户名（留空关闭认证）</label><input id="px-user" autocomplete="off"></div>
-        <div class="field"><label>代理密码</label><input id="px-pass" type="password" placeholder="设置认证时填写" autocomplete="new-password"></div>
-        <div class="field field-btn"><button class="btn" onclick="saveProxyAuth()">保存代理认证</button></div>
-      </div>
-      <hr class="sep">
-      <div class="form-row">
-        <div class="field"><label>面板用户名</label><input id="ui-user" placeholder="admin"></div>
-        <div class="field"><label>原密码（回环信任下修改建议填写）</label><input id="ui-old-pw" type="password"></div>
-        <div class="field"><label>新密码（至少 6 位）</label><input id="ui-new-pw" type="password"></div>
-      </div>
-      <button class="btn" onclick="changePanelPassword()">修改面板账号密码</button>
-    </div>
-  </div>
-
   <div class="page-foot"><span class="live-dot"></span><span>AimiliVPN Rust · 多出口 VPNGate 网关 · 面板状态每 4 秒自动刷新</span></div>
 </main>
 
@@ -654,6 +650,45 @@ body.auth-locked > header, body.auth-locked > main {
       </div>
       <button class="btn primary" style="width:100%;min-height:42px;font-size:14px;font-weight:600;justify-content:center" onclick="doLogin()">登 录</button>
       <div class="msg" id="login-msg"></div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop drawer-backdrop" id="settings-drawer">
+  <div class="drawer-panel">
+    <div class="modal-head">
+      <span>网络与账号设置</span>
+      <div class="toolbar"><button class="btn sm" onclick="closeSettingsDrawer()">关闭 ✕</button></div>
+    </div>
+    <div class="drawer-body">
+      <div class="sub" style="margin:0 0 14px">这里集中管理 DNS64 / NAT64 网络适配、代理认证与面板账号密码。在主页面收起，需要修改时点开即可；修改后点击各区块的保存按钮生效。</div>
+    <div class="card">
+      <h2><span class="title-wrap"><span class="h-ico amber"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18M2 12h20"/></svg></span>DNS64 / NAT64 网络适配</span></h2>
+      <div id="dns-info"></div>
+      <div class="form-row" style="margin-top:8px">
+        <div class="field"><label>网络模式</label>
+          <select id="net-mode"><option value="auto">auto（自动检测）</option><option value="ipv6_only">ipv6_only（强制 NAT64）</option><option value="dualstack">dualstack（原生双栈）</option></select>
+        </div>
+        <div class="field"><label>OpenVPN 握手超时（秒）</label><input id="net-ready-timeout" type="number" min="8" max="120"></div>
+        <div class="field field-btn"><button class="btn primary" onclick="saveNetworkSettings()">保存网络参数</button></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2><span class="title-wrap"><span class="h-ico green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>代理安全与面板账号</span></h2>
+      <div class="sub">代理认证同时作用于主代理和所有槽位代理（默认留空不启用）。管理面板在非回环访问时强制登录；本机回环信任可在配置文件中调整。</div>
+      <div class="form-row">
+        <div class="field"><label>代理用户名（留空关闭认证）</label><input id="px-user" autocomplete="off"></div>
+        <div class="field"><label>代理密码</label><input id="px-pass" type="password" placeholder="设置认证时填写" autocomplete="new-password"></div>
+        <div class="field field-btn"><button class="btn" onclick="saveProxyAuth()">保存代理认证</button></div>
+      </div>
+      <hr class="sep">
+      <div class="form-row">
+        <div class="field"><label>面板用户名</label><input id="ui-user" placeholder="admin"></div>
+        <div class="field"><label>原密码（回环信任下修改建议填写）</label><input id="ui-old-pw" type="password"></div>
+        <div class="field"><label>新密码（至少 6 位）</label><input id="ui-new-pw" type="password"></div>
+      </div>
+      <button class="btn" onclick="changePanelPassword()">修改面板账号密码</button>
+    </div>
     </div>
   </div>
 </div>
@@ -724,6 +759,8 @@ function openModal(title, html, rawText) {
   $('modal').classList.add('show');
 }
 function closeModal() { $('modal').classList.remove('show'); }
+function openSettingsDrawer() { $('settings-drawer').classList.add('show'); }
+function closeSettingsDrawer() { $('settings-drawer').classList.remove('show'); }
 function copyModalContent() { copyText(state.modalText); }
 
 function ipTypeLabel(t) {
@@ -1307,6 +1344,7 @@ function showLoginModal() {
   const lm = $('login-modal');
   const alreadyOpen = lm.classList.contains('show');
   closeModal();
+  closeSettingsDrawer();
   document.body.classList.add('auth-locked');
   if (!alreadyOpen) {
     prefillLoginUser();
@@ -1364,8 +1402,9 @@ async function logout() {
 }
 document.getElementById('login-p').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
 document.getElementById('login-u').addEventListener('keydown', e => { if (e.key === 'Enter') $('login-p').focus(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); closeSettingsDrawer(); } });
 $('modal').addEventListener('click', e => { if (e.target === $('modal')) closeModal(); });
+$('settings-drawer').addEventListener('click', e => { if (e.target === $('settings-drawer')) closeSettingsDrawer(); });
 prefillLoginUser();
 markDirtyOnInput();
 refreshSummary();
