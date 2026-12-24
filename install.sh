@@ -119,7 +119,7 @@ trap 'rm -rf -- "$TMP_DIR"' EXIT
 
 if [[ -n "$BINARY_SRC" ]]; then
   [[ -f "$BINARY_SRC" ]] || die "本地二进制不存在: $BINARY_SRC"
-  install -m 0755 "$BINARY_SRC" "$TMP_DIR/aimili"
+  STAGE_BIN="$BINARY_SRC"
   log "使用本地二进制: $BINARY_SRC"
 else
   log "从 GitHub Release 下载（$REPO，版本 $VERSION）…"
@@ -137,16 +137,15 @@ else
     die "缺少 curl 或 wget，无法下载 Release 包。"
   fi
   tar -xzf "$TMP_DIR/pkg.tar.gz" -C "$TMP_DIR"
-  FOUND_BIN="$(find "$TMP_DIR" -type f -name aimili | head -n 1)"
-  [[ -n "$FOUND_BIN" ]] || die "压缩包内未找到可执行文件 aimili。"
-  install -m 0755 "$FOUND_BIN" "$TMP_DIR/aimili"
+  STAGE_BIN="$(find "$TMP_DIR" -type f -name aimili | head -n 1)"
+  [[ -n "$STAGE_BIN" ]] || die "压缩包内未找到可执行文件 aimili。"
 fi
 
 if systemctl is-active --quiet aimili 2>/dev/null; then
   log "停止正在运行的旧 Aimili 服务…"
   systemctl stop aimili || true
 fi
-install -m 0755 "$TMP_DIR/aimili" "$INSTALL_BIN"
+install -m 0755 "$STAGE_BIN" "$INSTALL_BIN"
 ln -sf "$INSTALL_BIN" "$INSTALL_ML"
 chmod 0755 "$INSTALL_BIN"
 
