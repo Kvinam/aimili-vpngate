@@ -271,7 +271,7 @@ async fn relay_bidirectional(client: TcpStream, upstream: TcpStream, idle_secs: 
     set.spawn(pump_one(ur, cw, activity.clone()));
 
     let idle_dur = Duration::from_secs(idle_secs.max(5));
-    let mut idle_sleep = Box::pin(tokio::time::sleep(idle_dur));
+    let mut idle_sleep = std::pin::pin!(tokio::time::sleep(idle_dur));
     let tick_secs = idle_secs.clamp(1, 5);
     let mut check_tick = tokio::time::interval(Duration::from_secs(tick_secs));
     let mut last_seen = activity.load(Ordering::Relaxed);
