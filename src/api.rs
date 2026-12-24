@@ -1,6 +1,6 @@
 use crate::engine::Engine;
 use crate::health::check_egress_via_socks;
-use crate::util::random_hex;
+use crate::util::{constant_time_eq, hex_decode, hex_encode, random_hex, write_private_text};
 use axum::{
     extract::{ConnectInfo, Query, State},
     http::{header, HeaderValue, StatusCode},
@@ -9,7 +9,9 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
+use sha2::Sha256;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -19,13 +21,16 @@ use tokio::sync::watch;
 #[derive(Clone)]
 pub struct ApiState {
     pub engine: Arc<Engine>,
-    pub sessions: Arc<Mutex<HashMap<String, f64>>>,
+    pub session_secret: Arc<String>,
+    pub revoked_sessions: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 pub fn build_router(engine: Arc<Engine>) -> Router {
+    let secret = load_or_create_session_secret(&engine.paths.data_dir);
     let st = ApiState {
         engine,
-        sessions: Arc::new(Mutex::new(HashMap::new())),
+        session_secret: Arc::new(secret),
+        revoked_sessions: Arc::new(Mutex::new(HashMap::new())),
     };
     let api_routes = Router::new()
         .route("/api/summary", get(h_summary))
@@ -95,8 +100,12 @@ pub async fn serve_api_on_listener(
     Ok(())
 }
 
-async fn h_index() -> Html<&'static str> {
-    Html(include_str!("../web/index.html"))
+async fn h_index() -> Response {
+    (
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"))],
+        Html(include_str!("../web/index.html")),
+    )
+        .into_response()
 }
 
 async fn h_favicon() -> impl IntoResponse {
@@ -136,6 +145,126 @@ pub fn is_loopback_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
+type HmacSha256 = Hmac<Sha256>;
+
+fn load_or_create_session_secret(data_dir: &std::path::Path) -> String {
+    let path = data_dir.join("session_secret");
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        let t = raw.trim();
+        if t.len() >= 32 && t.chars().all(|c| c.is_ascii_hexdigit()) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+            return t.to_string();
+        }
+    }
+    let secret = random_hex(32);
+    if let Err(e) = write_private_text(&path, &secret) {
+        tracing::warn!(error = %e, "无法写入 session_secret，本次运行使用临时会话密钥");
+    }
+    secret
+}
+
+fn session_signing_key(secret: &str, username: &str, password_hash: &str) -> Vec<u8> {
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac accepts key");
+    mac.update(b"aimili-session-key-v1\0");
+    mac.update(username.as_bytes());
+    mac.update(b"\0");
+    mac.update(password_hash.as_bytes());
+    mac.finalize().into_bytes().to_vec()
+}
+
+fn session_mac(key: &[u8], msg: &[u8]) -> Vec<u8> {
+    let mut mac = HmacSha256::new_from_slice(key).expect("hmac accepts key");
+    mac.update(msg);
+    mac.finalize().into_bytes().to_vec()
+}
+
+fn issue_session_token(key: &[u8], ttl_secs: u64, now: u64) -> String {
+    let exp = now.saturating_add(ttl_secs.max(60));
+    let nonce = random_hex(16);
+    let payload = format!("{exp}.{nonce}");
+    let sig = session_mac(key, payload.as_bytes());
+    format!("{payload}.{}", hex_encode(&sig))
+}
+
+fn session_token_exp(token: &str) -> Option<u64> {
+    token.split('.').next()?.parse().ok()
+}
+
+fn verify_session_token(token: &str, key: &[u8], now: u64) -> bool {
+    let mut parts = token.split('.');
+    let (Some(exp_s), Some(nonce), Some(sig_s), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if nonce.is_empty() || nonce.len() > 64 || !nonce.chars().all(|c| c.is_ascii_hexdigit()) {
+        return false;
+    }
+    let Ok(exp) = exp_s.parse::<u64>() else {
+        return false;
+    };
+    if exp.to_string() != exp_s || exp <= now {
+        return false;
+    }
+    let Some(sig) = hex_decode(sig_s) else {
+        return false;
+    };
+    if sig.len() != 32 {
+        return false;
+    }
+    let payload = format!("{exp_s}.{nonce}");
+    let expected = session_mac(key, payload.as_bytes());
+    constant_time_eq(&sig, &expected)
+}
+
+fn http_date_from_unix(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hh = rem / 3600;
+    let mm = (rem % 3600) / 60;
+    let ss = rem % 60;
+    let z = days + 719_468;
+    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    let weekdays = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let wd = weekdays[days.rem_euclid(7) as usize];
+    let mon = months[(m - 1) as usize];
+    format!("{wd}, {d:02} {mon} {year:04} {hh:02}:{mm:02}:{ss:02} GMT")
+}
+
+fn build_session_cookie(token: &str, max_age: Option<u64>) -> String {
+    match max_age {
+        Some(secs) => {
+            let now = crate::models::now_ts().max(0.0) as u64;
+            let expires = http_date_from_unix(now.saturating_add(secs));
+            format!(
+                "aimili_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={secs}; Expires={expires}"
+            )
+        }
+        None => {
+            format!("aimili_session={token}; Path=/; HttpOnly; SameSite=Lax")
+        }
+    }
+}
+
+fn clear_session_cookie() -> &'static str {
+    "aimili_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+}
+
 async fn auth_mw(State(st): State<ApiState>, req: axum::extract::Request, next: Next) -> Response {
     let token_ok = req
         .headers()
@@ -155,13 +284,14 @@ async fn auth_mw(State(st): State<ApiState>, req: axum::extract::Request, next: 
         return next.run(req).await;
     }
     if let Some(tok) = cookie_token(req.headers()) {
-        let now = crate::models::now_ts();
-        let valid = {
-            let mut sessions = st.sessions.lock().unwrap();
-            sessions.retain(|_, exp| *exp > now);
-            sessions.get(&tok).map(|exp| *exp > now).unwrap_or(false)
+        let now = crate::models::now_ts().max(0.0) as u64;
+        let key = session_signing_key(&st.session_secret, &s.ui.username, &s.ui.password_hash);
+        let revoked = {
+            let mut rev = st.revoked_sessions.lock().unwrap();
+            rev.retain(|_, exp| *exp > now);
+            rev.contains_key(&tok)
         };
-        if valid {
+        if !revoked && verify_session_token(&tok, &key, now) {
             return next.run(req).await;
         }
     }
@@ -182,42 +312,51 @@ fn biz_result(res: anyhow::Result<Value>) -> Response {
 async fn h_login(State(st): State<ApiState>, Json(body): Json<Value>) -> Response {
     let username = body.get("username").and_then(|v| v.as_str()).unwrap_or("");
     let password = body.get("password").and_then(|v| v.as_str()).unwrap_or("");
+    let remember = body
+        .get("remember")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     let s = st.engine.get_settings().await;
     if username != s.ui.username || !s.verify_password(password) {
         return (
             StatusCode::UNAUTHORIZED,
+            [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
             Json(json!({"ok": false, "error": "用户名或密码错误"})),
         )
             .into_response();
     }
-    let token = random_hex(32);
-    let exp = crate::models::now_ts() + s.ui.session_ttl_secs as f64;
-    st.sessions.lock().unwrap().insert(token.clone(), exp);
-    let cookie = format!(
-        "aimili_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
-        s.ui.session_ttl_secs
-    );
+    let ttl = s.ui.session_ttl_secs.max(60);
+    let now = crate::models::now_ts().max(0.0) as u64;
+    let key = session_signing_key(&st.session_secret, &s.ui.username, &s.ui.password_hash);
+    let token = issue_session_token(&key, ttl, now);
+    let cookie = build_session_cookie(&token, if remember { Some(ttl) } else { None });
     let mut headers = axum::http::HeaderMap::new();
     if let Ok(hv) = HeaderValue::from_str(&cookie) {
         headers.insert(header::SET_COOKIE, hv);
     }
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if !s.ui.initial_password_file.is_empty() {
         let _ = std::fs::remove_file(&s.ui.initial_password_file);
     }
     let default_pw_file = st.engine.paths.data_dir.join("initial_admin_password.txt");
     let _ = std::fs::remove_file(default_pw_file);
-    (headers, Json(json!({"ok": true}))).into_response()
+    (headers, Json(json!({"ok": true, "remember": remember}))).into_response()
 }
 
 async fn h_logout(State(st): State<ApiState>, headers: axum::http::HeaderMap) -> Response {
     if let Some(tok) = cookie_token(&headers) {
-        st.sessions.lock().unwrap().remove(&tok);
+        let now = crate::models::now_ts().max(0.0) as u64;
+        let exp = session_token_exp(&tok).unwrap_or(now).max(now + 60);
+        let mut rev = st.revoked_sessions.lock().unwrap();
+        rev.retain(|_, e| *e > now);
+        rev.insert(tok, exp);
     }
     let mut out_headers = axum::http::HeaderMap::new();
     out_headers.insert(
         header::SET_COOKIE,
-        HeaderValue::from_static("aimili_session=; Path=/; Max-Age=0"),
+        HeaderValue::from_static(clear_session_cookie()),
     );
+    out_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     (out_headers, Json(json!({"ok": true}))).into_response()
 }
 
@@ -250,8 +389,17 @@ async fn h_update_credentials(State(st): State<ApiState>, Json(body): Json<Value
         Ok(_) => {
             let pw_file = st.engine.paths.data_dir.join("initial_admin_password.txt");
             let _ = std::fs::remove_file(pw_file);
-            st.sessions.lock().unwrap().clear();
-            Json(json!({"ok": true, "message": "账号密码已更新，请重新登录"})).into_response()
+            let mut out_headers = axum::http::HeaderMap::new();
+            out_headers.insert(
+                header::SET_COOKIE,
+                HeaderValue::from_static(clear_session_cookie()),
+            );
+            out_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            (
+                out_headers,
+                Json(json!({"ok": true, "message": "账号密码已更新，请重新登录"})),
+            )
+                .into_response()
         }
         Err(e) => Json(json!({"ok": false, "error": e.to_string()})).into_response(),
     }
@@ -508,6 +656,7 @@ async fn h_add_slot_with_node(State(st): State<ApiState>, Json(body): Json<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn loopback_check_handles_ipv4_mapped_ipv6() {
         assert!(is_loopback_ip("127.0.0.1".parse().unwrap()));
@@ -515,5 +664,70 @@ mod tests {
         assert!(is_loopback_ip("::ffff:127.0.0.1".parse().unwrap()));
         assert!(!is_loopback_ip("::ffff:8.8.8.8".parse().unwrap()));
         assert!(!is_loopback_ip("2001:db8::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn session_token_survives_restart_and_invalidates_on_password_change_or_expiry() {
+        let dir = tempfile::tempdir().unwrap();
+        let s1 = load_or_create_session_secret(dir.path());
+        let s2 = load_or_create_session_secret(dir.path());
+        assert_eq!(s1, s2);
+        assert_eq!(s1.len(), 64);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("session_secret"))
+                .unwrap()
+                .trim(),
+            s1
+        );
+
+        let k1 = session_signing_key(&s1, "admin", "hash-1");
+        let k_after_restart = session_signing_key(&s2, "admin", "hash-1");
+        let now = 1_700_000_000u64;
+        let tok = issue_session_token(&k1, 3600, now);
+        assert!(verify_session_token(&tok, &k_after_restart, now + 60));
+        assert!(verify_session_token(&tok, &k_after_restart, now + 3599));
+        assert!(!verify_session_token(&tok, &k_after_restart, now + 3600));
+
+        let other_pw = session_signing_key(&s1, "admin", "hash-2");
+        let other_user = session_signing_key(&s1, "other", "hash-1");
+        let other_secret = session_signing_key(&"cd".repeat(32), "admin", "hash-1");
+        assert!(!verify_session_token(&tok, &other_pw, now + 10));
+        assert!(!verify_session_token(&tok, &other_user, now + 10));
+        assert!(!verify_session_token(&tok, &other_secret, now + 10));
+
+        let mut parts: Vec<String> = tok.split('.').map(|p| p.to_string()).collect();
+        parts[0] = (now + 7200).to_string();
+        let forged_exp = parts.join(".");
+        assert!(!verify_session_token(&forged_exp, &k1, now + 10));
+        assert!(!verify_session_token("abc.def.ghi", &k1, now));
+        assert!(!verify_session_token("", &k1, now));
+    }
+
+    #[test]
+    fn http_date_and_cookie_attributes() {
+        assert_eq!(http_date_from_unix(0), "Thu, 01 Jan 1970 00:00:00 GMT");
+        assert_eq!(
+            http_date_from_unix(951_782_400),
+            "Tue, 29 Feb 2000 00:00:00 GMT"
+        );
+        assert_eq!(
+            http_date_from_unix(1_700_000_000),
+            "Tue, 14 Nov 2023 22:13:20 GMT"
+        );
+
+        let persistent = build_session_cookie("abc.def.sig", Some(3600));
+        assert!(persistent.contains("HttpOnly"));
+        assert!(persistent.contains("SameSite=Lax"));
+        assert!(persistent.contains("Max-Age=3600"));
+        assert!(persistent.contains("Expires="));
+
+        let session_only = build_session_cookie("abc.def.sig", None);
+        assert!(!session_only.contains("Max-Age"));
+        assert!(!session_only.contains("Expires="));
+        assert!(session_only.contains("HttpOnly"));
+
+        let cleared = clear_session_cookie();
+        assert!(cleared.contains("Max-Age=0"));
+        assert!(cleared.contains("Expires=Thu, 01 Jan 1970 00:00:00 GMT"));
     }
 }

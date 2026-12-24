@@ -65,6 +65,8 @@ sudo ./install.sh --binary ./aimili --noninteractive
 
 面板默认只监听 `127.0.0.1:8787`（回环信任免登录，非回环强制登录）。本地浏览器可通过 SSH 本地端口转发访问面板。
 
+登录状态通过 HMAC-SHA256 签名 Cookie 保存：登录弹窗默认勾选「记住登录」，Cookie 带 `Max-Age` 与 `Expires`（默认 7 天，可在 `config.toml` 的 `[ui].session_ttl_secs` 调整），**重启 Aimili 服务或关闭浏览器后均无需重新登录**。会话签名密钥持久化在 `/var/lib/aimili/session_secret`（权限 `0600`），并与面板账号密码哈希绑定——修改面板密码/账号（含 `ml password`）后所有旧 Cookie 自动失效，需重新登录；主动「退出登录」也会立即注销当前会话并清除 Cookie。
+
     aimili status               # 主出口、槽位、节点池与 DNS64 状态（也支持 ml status）
     aimili selfcheck            # 自检（未全通过退出码 1）
     aimili doctor               # 环境检查

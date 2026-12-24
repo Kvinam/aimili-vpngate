@@ -282,6 +282,10 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
     <div class="modal-body">
       <div class="field"><label>账号</label><input id="login-u" value="admin"></div>
       <div class="field"><label>密码</label><input id="login-p" type="password" placeholder="密码"></div>
+      <div style="display:flex;align-items:flex-start;gap:7px;margin:2px 0 12px">
+        <input type="checkbox" id="login-remember" checked style="width:auto;margin:2px 0 0">
+        <label for="login-remember" style="margin:0;color:var(--text);cursor:pointer;line-height:1.5">记住登录（Cookie 持久保存，重启服务或关闭浏览器后免登录）</label>
+      </div>
       <button class="btn primary" style="width:100%;justify-content:center" onclick="doLogin()">登录</button>
       <div class="msg" id="login-msg"></div>
     </div>
@@ -313,6 +317,7 @@ async function api(path, body, method) {
   let data = null;
   try { data = await r.json(); } catch (_) { data = { ok: false, error: 'HTTP ' + r.status }; }
   if (r.status === 401 && data && data.auth_required) {
+    prefillLoginUser();
     $('login-modal').classList.add('show');
   }
   return data;
@@ -843,25 +848,39 @@ async function saveProxyAuth() {
   if (r.ok) { clearDirty(['px-user', 'px-pass']); $('px-pass').value = ''; toast('代理认证设置已即时生效'); refreshSummary(); }
   else toast(r.error || '保存失败', true);
 }
+function prefillLoginUser() {
+  try {
+    const saved = localStorage.getItem('aimili_last_user');
+    if (saved) $('login-u').value = saved;
+  } catch (_) {}
+}
 async function changePanelPassword() {
+  const newUser = $('ui-user').value.trim();
   const r = await api('/api/update_credentials', {
-    username: $('ui-user').value.trim(),
+    username: newUser,
     old_password: $('ui-old-pw').value,
     password: $('ui-new-pw').value,
   });
   if (r.ok) {
-    toast('面板账号密码已修改');
+    toast('面板账号密码已修改，请用新密码重新登录');
     $('ui-old-pw').value = ''; $('ui-new-pw').value = '';
-    if (!$('login-modal').classList.contains('show')) refreshSummary();
+    $('login-u').value = newUser || 'admin';
+    $('login-p').value = '';
+    $('login-msg').textContent = '账号密码已更新，旧登录状态已失效，请重新登录';
+    $('login-modal').classList.add('show');
   } else toast(r.error || '修改失败', true);
 }
 async function doLogin() {
-  const r = await api('/api/login', { username: $('login-u').value.trim(), password: $('login-p').value });
+  const u = $('login-u').value.trim();
+  const remember = $('login-remember').checked;
+  const r = await api('/api/login', { username: u, password: $('login-p').value, remember: remember });
   if (r.ok) {
+    try { localStorage.setItem('aimili_last_user', u); } catch (_) {}
     $('login-modal').classList.remove('show');
     $('login-p').value = '';
+    $('login-msg').textContent = '';
     refreshSummary(); refreshNodes();
-    toast('登录成功');
+    toast(remember ? '登录成功（已记住登录，重启后免登录）' : '登录成功（仅本次浏览器会话保持）');
   } else {
     $('login-msg').textContent = r.error || '登录失败';
   }
@@ -871,6 +890,7 @@ async function logout() {
   location.reload();
 }
 document.getElementById('login-p').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+prefillLoginUser();
 markDirtyOnInput();
 refreshSummary();
 refreshNodes();
