@@ -136,6 +136,15 @@ pub fn is_loopback_ip(ip: std::net::IpAddr) -> bool {
 }
 
 async fn auth_mw(State(st): State<ApiState>, req: axum::extract::Request, next: Next) -> Response {
+    let token_ok = req
+        .headers()
+        .get("x-aimili-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|t| crate::util::constant_time_eq(t.as_bytes(), st.engine.cli_token.as_bytes()))
+        .unwrap_or(false);
+    if token_ok {
+        return next.run(req).await;
+    }
     let s = st.engine.get_settings().await;
     let client_ip = req
         .extensions()

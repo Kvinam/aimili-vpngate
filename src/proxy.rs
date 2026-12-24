@@ -17,6 +17,7 @@ pub struct TunnelBinding {
     pub device: String,
     pub mark: u32,
     pub dns_servers: Vec<Ipv4Addr>,
+    pub scope_label: String,
 }
 
 impl TunnelBinding {
@@ -26,10 +27,15 @@ impl TunnelBinding {
             device: device.to_string(),
             mark,
             dns_servers: default_dns.to_vec(),
+            scope_label: "主出口".to_string(),
         }
     }
-}
 
+    pub fn with_scope(mut self, label: impl Into<String>) -> Self {
+        self.scope_label = label.into();
+        self
+    }
+}
 #[derive(Debug, Clone)]
 pub struct ProxyLiveConfig {
     pub auth: Option<(String, String)>,
@@ -295,7 +301,7 @@ async fn relay_bidirectional(client: TcpStream, upstream: TcpStream, idle_secs: 
 }
 async fn handle_client(
     mut client: TcpStream,
-    _peer: SocketAddr,
+    client_peer: SocketAddr,
     binding: Arc<RwLock<TunnelBinding>>,
     shared: ProxyShared,
 ) {
@@ -305,14 +311,18 @@ async fn handle_client(
         Ok(Ok(_)) => {}
         _ => return,
     }
+    let scope = binding.read().await.scope_label.clone();
     let res = if first[0] == 0x05 {
         handle_socks5(client, binding, shared).await
     } else {
         handle_http(client, first[0], binding, shared).await
     };
     if let Err(e) = res {
-        let msg = e.to_string();
-        tracing::warn!(proxy_listen = %_peer, error = %msg, "proxy session failed");
+        if scope.starts_with("probe:") {
+            tracing::info!(target_scope = %scope, client = %client_peer, "候选节点探测会话未通过: {:#}", e);
+        } else {
+            tracing::warn!(target_scope = %scope, client = %client_peer, "代理会话失败: {:#}", e);
+        }
     }
 }
 
@@ -400,7 +410,10 @@ async fn handle_socks5(
     };
     let port_b = read_exact_vec(&mut client, 2).await?;
     let port = u16::from_be_bytes([port_b[0], port_b[1]]);
-    match connect_target(&host, port, &binding, &shared).await {
+    match connect_target(&host, port, &binding, &shared)
+        .await
+        .map_err(|e| e.context(format!("SOCKS5 target={host}:{port}")))
+    {
         Ok(upstream) => {
             client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
             let idle = shared.live.read().await.relay_idle_timeout_secs;
@@ -514,7 +527,10 @@ async fn handle_http(
 
     if method.eq_ignore_ascii_case("CONNECT") {
         let (host, port) = parse_authority(&target, 443)?;
-        match connect_target(&host, port, &binding, &shared).await {
+        match connect_target(&host, port, &binding, &shared)
+            .await
+            .map_err(|e| e.context(format!("HTTP CONNECT target={host}:{port}")))
+        {
             Ok(mut upstream) => {
                 client
                     .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -568,7 +584,10 @@ async fn handle_http(
     };
 
     let (host, port) = parse_authority(&authority, 80)?;
-    match connect_target(&host, port, &binding, &shared).await {
+    match connect_target(&host, port, &binding, &shared)
+        .await
+        .map_err(|e| e.context(format!("HTTP target={host}:{port}")))
+    {
         Ok(mut upstream) => {
             let mut out = format!("{method} {origin_path} HTTP/1.1\r\n");
             let mut has_host = false;

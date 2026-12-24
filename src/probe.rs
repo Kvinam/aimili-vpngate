@@ -370,6 +370,7 @@ pub async fn run_openvpn_egress_probe(
         device: dev.to_string(),
         mark,
         dns_servers,
+        scope_label: format!("probe:{}", scope_marker),
     };
     let proxy_h = match start_proxy_server("127.0.0.1", 0, binding, proxy_shared.clone()).await {
         Ok(h) => h,

@@ -2,7 +2,7 @@ use crate::config::{Paths, Settings};
 use crate::dns::OuterNetwork;
 use crate::feed::valid_snapshot_rows;
 use crate::util::{hex_encode, write_private_text};
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
 use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, Write};
@@ -196,38 +196,55 @@ fn http_client() -> Result<reqwest::Client> {
 
 pub async fn local_api_call(
     settings: &Settings,
+    data_dir: &Path,
     method: &str,
     path: &str,
     body: Option<&serde_json::Value>,
 ) -> Result<serde_json::Value> {
     let client = http_client()?;
     let url = format!("{}{}", local_api_base(settings), path);
-    let req = match method {
+    let mut req = match method {
         "GET" => client.get(&url),
         _ => client.post(&url),
     };
-    let req = match body {
-        Some(b) => req.json(b),
-        None => req,
-    };
+    if let Ok(tok) = std::fs::read_to_string(data_dir.join("cli_token")) {
+        let t = tok.trim();
+        if !t.is_empty() {
+            req = req.header("X-Aimili-Token", t);
+        }
+    }
+    if let Some(b) = body {
+        req = req.json(b);
+    }
     let resp = req
         .send()
         .await
         .with_context(|| format!("无法连接本地服务 {url}（服务是否已启动？）"))?;
+    let status = resp.status().as_u16();
     let text = resp.text().await.unwrap_or_default();
-    serde_json::from_str(&text).map_err(|_| {
+    let parsed: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
         anyhow!(
-            "服务返回非 JSON: {}",
+            "服务返回非 JSON (HTTP {status}): {}",
             text.chars().take(160).collect::<String>()
         )
-    })
+    })?;
+    if status >= 400 {
+        bail!(
+            "本地 API 返回 HTTP {status}: {}",
+            parsed
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or("请求失败")
+        );
+    }
+    Ok(parsed)
 }
 
 pub async fn cmd_status(cli: &Cli) -> Result<()> {
     let paths = paths_for(cli);
     let mut settings = paths.load_settings()?;
     apply_legacy_env_overrides(&mut settings);
-    match local_api_call(&settings, "GET", "/api/summary", None).await {
+    match local_api_call(&settings, &paths.data_dir, "GET", "/api/summary", None).await {
         Ok(v) => {
             print_summary(&v, settings.ui.port);
             Ok(())
@@ -404,7 +421,7 @@ pub async fn cmd_selfcheck(cli: &Cli) -> Result<bool> {
     let paths = paths_for(cli);
     let mut settings = paths.load_settings()?;
     apply_legacy_env_overrides(&mut settings);
-    match local_api_call(&settings, "GET", "/api/selfcheck", None).await {
+    match local_api_call(&settings, &paths.data_dir, "GET", "/api/selfcheck", None).await {
         Ok(v) => {
             println!(
                 "=== 多出口自检结果：{} ({}) ===",
@@ -505,6 +522,7 @@ pub async fn cmd_password(
     let api_body = serde_json::json!({"username": new_user, "password": pw});
     if local_api_call(
         &settings,
+        &paths.data_dir,
         "POST",
         "/api/update_credentials",
         Some(&api_body),

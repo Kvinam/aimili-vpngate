@@ -75,6 +75,7 @@ fn skip_name(buf: &[u8], mut pos: usize) -> Result<usize> {
 
 pub struct ParsedDnsResponse {
     pub addresses: Vec<IpAddr>,
+    pub rcode: u16,
     pub min_ttl: u32,
     pub truncated: bool,
 }
@@ -145,12 +146,14 @@ pub fn parse_response(buf: &[u8], expected_id: u16, qtype: u16) -> Result<Parsed
     if rcode != 0 && addresses.is_empty() {
         return Ok(ParsedDnsResponse {
             addresses: Vec::new(),
+            rcode,
             min_ttl: 0,
             truncated,
         });
     }
     Ok(ParsedDnsResponse {
         addresses,
+        rcode,
         min_ttl: if min_ttl == u32::MAX { 60 } else { min_ttl },
         truncated,
     })
@@ -803,12 +806,34 @@ impl Resolve for Nat64Resolver {
     }
 }
 
-type DnsCacheMap = HashMap<(String, String), (Vec<Ipv4Addr>, Instant)>;
+#[derive(Clone)]
+struct DnsCacheEntry {
+    ips: Vec<Ipv4Addr>,
+    err: String,
+    expires_at: Instant,
+}
+
+type DnsCacheMap = HashMap<(String, String), DnsCacheEntry>;
 
 #[derive(Clone, Default)]
 pub struct TunnelResolver {
     /// cache key -> (ips, expiry instant)
     cache: Arc<Mutex<DnsCacheMap>>,
+}
+
+pub fn classify_tunnel_dns_failure(
+    host: &str,
+    saw_response: bool,
+    saw_nxdomain: bool,
+    last_err: &str,
+) -> String {
+    if saw_nxdomain {
+        format!("隧道 DNS 返回 NXDOMAIN（域名 {host} 不存在或被该 DNS 拒绝）")
+    } else if saw_response {
+        format!("域名 {host} 在隧道 DNS 中无 IPv4 A 记录（可能是纯 IPv6 域名）")
+    } else {
+        format!("TIMEOUT:隧道内 DNS 全部无响应（多个 DNS 的 UDP/TCP 并发查询均失败: {last_err}）")
+    }
 }
 
 impl TunnelResolver {
@@ -832,9 +857,12 @@ impl TunnelResolver {
             bail!("IPv6 literal {clean} rejected on IPv4-only tunnel {device} (no egress leak allowed)");
         }
         let key = (device.to_string(), clean.clone());
-        if let Some((ips, expires_at)) = self.cache.lock().unwrap().get(&key).cloned() {
-            if expires_at > Instant::now() {
-                return Ok(ips);
+        if let Some(entry) = self.cache.lock().unwrap().get(&key).cloned() {
+            if entry.expires_at > Instant::now() {
+                if entry.ips.is_empty() {
+                    bail!("{}", entry.err);
+                }
+                return Ok(entry.ips);
             }
         }
         let budget = Duration::from_secs(6);
@@ -844,12 +872,46 @@ impl TunnelResolver {
                 let cache_ttl = (ttl.min(default_ttl_secs as u32)).max(5) as u64;
                 self.cache.lock().unwrap().insert(
                     key,
-                    (ips.clone(), Instant::now() + Duration::from_secs(cache_ttl)),
+                    DnsCacheEntry {
+                        ips: ips.clone(),
+                        err: String::new(),
+                        expires_at: Instant::now() + Duration::from_secs(cache_ttl),
+                    },
                 );
                 Ok(ips)
             }
-            Ok(Err(e)) => Err(e),
-            Err(_) => bail!("tunnel DNS timeout for {clean} via {device}"),
+            Ok(Err(raw_reason)) => {
+                let (neg_ttl, clean_reason) = if let Some(msg) = raw_reason.strip_prefix("TIMEOUT:")
+                {
+                    (15u64, msg.to_string())
+                } else {
+                    (30u64, raw_reason)
+                };
+                self.cache.lock().unwrap().insert(
+                    key,
+                    DnsCacheEntry {
+                        ips: Vec::new(),
+                        err: clean_reason.clone(),
+                        expires_at: Instant::now() + Duration::from_secs(neg_ttl),
+                    },
+                );
+                bail!("{}", clean_reason)
+            }
+            Err(_) => {
+                let reason = format!(
+                    "隧道内 DNS 查询整体超时（{}，已并发尝试多个 DNS 的 UDP/TCP）",
+                    clean
+                );
+                self.cache.lock().unwrap().insert(
+                    key,
+                    DnsCacheEntry {
+                        ips: Vec::new(),
+                        err: reason.clone(),
+                        expires_at: Instant::now() + Duration::from_secs(10),
+                    },
+                );
+                bail!("{}", reason)
+            }
         }
     }
 
@@ -859,8 +921,7 @@ impl TunnelResolver {
         device: &str,
         mark: u32,
         servers: &[Ipv4Addr],
-    ) -> Result<(Vec<Ipv4Addr>, u32)> {
-        // Build a deduplicated candidate list: passed servers first, then known-good public DNS inside tunnel.
+    ) -> std::result::Result<(Vec<Ipv4Addr>, u32), String> {
         let mut list: Vec<Ipv4Addr> = Vec::new();
         for s in servers.iter().copied().chain(
             ["8.8.8.8", "1.1.1.1", "9.9.9.9", "8.8.4.4"]
@@ -872,9 +933,8 @@ impl TunnelResolver {
             }
         }
         if list.is_empty() {
-            bail!("no tunnel DNS servers configured");
+            return Err("TIMEOUT:未配置任何隧道 DNS 服务器".to_string());
         }
-        // Race all candidate DNS servers concurrently through this slot's tunnel; first valid A answer wins.
         let mut set = JoinSet::new();
         for server in list.into_iter().take(5) {
             let h1 = host.to_string();
@@ -910,27 +970,41 @@ impl TunnelResolver {
                 )
             });
         }
-        let mut last_err = anyhow!("no DNS answer inside tunnel");
+        let mut saw_response = false;
+        let mut saw_nxdomain = false;
+        let mut last_net_err = String::new();
         while let Some(joined) = set.join_next().await {
-            if let Ok((server, Ok(parsed))) = joined {
-                let ips: Vec<Ipv4Addr> = parsed
-                    .addresses
-                    .into_iter()
-                    .filter_map(|i| match i {
-                        IpAddr::V4(v4) => Some(v4),
-                        _ => None,
-                    })
-                    .collect();
-                if !ips.is_empty() {
-                    set.abort_all();
-                    return Ok((ips, parsed.min_ttl));
+            match joined {
+                Ok((_server, Ok(parsed))) => {
+                    saw_response = true;
+                    if parsed.rcode == 3 {
+                        saw_nxdomain = true;
+                    }
+                    let ips: Vec<Ipv4Addr> = parsed
+                        .addresses
+                        .into_iter()
+                        .filter_map(|i| match i {
+                            IpAddr::V4(v4) => Some(v4),
+                            _ => None,
+                        })
+                        .collect();
+                    if !ips.is_empty() {
+                        set.abort_all();
+                        return Ok((ips, parsed.min_ttl));
+                    }
                 }
-                last_err = anyhow!("DNS server {server} returned no A records");
-            } else if let Ok((server, Err(e))) = joined {
-                last_err = anyhow!("{server}: {e}");
+                Ok((_server, Err(e))) => {
+                    last_net_err = e.to_string();
+                }
+                Err(_) => {}
             }
         }
-        Err(last_err)
+        Err(classify_tunnel_dns_failure(
+            host,
+            saw_response,
+            saw_nxdomain,
+            &last_net_err,
+        ))
     }
 
     pub fn purge_device(&self, device: &str) {
@@ -949,6 +1023,15 @@ impl TunnelResolver {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tunnel_dns_failure_classification_distinguishes_nxdomain_empty_and_timeout() {
+        assert!(classify_tunnel_dns_failure("x.test", true, true, "").contains("NXDOMAIN"));
+        let empty_err = classify_tunnel_dns_failure("ipv6.google.com", true, false, "");
+        assert!(empty_err.contains("无 IPv4 A 记录") && !empty_err.starts_with("TIMEOUT:"));
+        assert!(
+            classify_tunnel_dns_failure("x.test", false, false, "timeout").starts_with("TIMEOUT:")
+        );
+    }
     use super::*;
 
     #[test]

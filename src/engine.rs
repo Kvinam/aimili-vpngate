@@ -1,3 +1,16 @@
+fn ensure_cli_token_file(data_dir: &std::path::Path) -> String {
+    let path = data_dir.join("cli_token");
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        let t = s.trim().to_string();
+        if t.len() >= 32 {
+            return t;
+        }
+    }
+    let t = random_hex(32);
+    let _ = atomic_write(&path, format!("{t}\n").as_bytes(), 0o600);
+    t
+}
+
 use crate::classify::IpClassifier;
 use crate::config::{Paths, Settings};
 use crate::country::country_matches;
@@ -14,7 +27,7 @@ use crate::proxy::{
     start_proxy_server, ProxyLiveConfig, ProxyServerHandle, ProxyShared, TunnelBinding,
 };
 use crate::routing::{RoutingManager, RoutingPlan};
-use crate::util::atomic_write;
+use crate::util::{atomic_write, random_hex};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -35,6 +48,7 @@ pub struct LogItem {
 }
 
 pub struct Engine {
+    pub cli_token: String,
     pub me: std::sync::OnceLock<std::sync::Weak<Engine>>,
     pub paths: Paths,
     pub settings: RwLock<Settings>,
@@ -153,7 +167,9 @@ impl Engine {
         let mut main_init = SlotLive::pending(u32::MAX, "尚未连接");
         main_init.status = "disconnected".to_string();
 
+        let cli_token = ensure_cli_token_file(&paths.data_dir);
         let engine = Arc::new(Self {
+            cli_token,
             me: std::sync::OnceLock::new(),
             paths,
             settings: RwLock::new(settings),
@@ -842,7 +858,8 @@ impl Engine {
         let s = self.get_settings().await;
         let dns = self.default_tunnel_dns(&s);
         let binding =
-            TunnelBinding::disconnected(&s.routing.main_device, s.routing.main_mark, &dns);
+            TunnelBinding::disconnected(&s.routing.main_device, s.routing.main_mark, &dns)
+                .with_scope("主出口");
         let handle = start_proxy_server(
             &s.proxy.main_host,
             s.proxy.main_port,
@@ -1135,6 +1152,7 @@ impl Engine {
                 device: dev.clone(),
                 mark: s.routing.main_mark,
                 dns_servers,
+                scope_label: "主出口".to_string(),
             };
         }
         *self.main_tunnel.lock().await = Some(ovpn);
@@ -1511,7 +1529,7 @@ impl Engine {
         let dns = self.default_tunnel_dns(&s);
         let dev = self.slot_device_name(&s, i);
         let mark = Self::slot_mark_for(i);
-        let initial = TunnelBinding::disconnected(&dev, mark, &dns);
+        let initial = TunnelBinding::disconnected(&dev, mark, &dns).with_scope(format!("槽位#{i}"));
         let handle =
             start_proxy_server(&s.proxy.slot_host, port, initial, self.proxy_shared.clone())
                 .await?;
@@ -1588,6 +1606,7 @@ impl Engine {
             device: dev.clone(),
             mark: plan.fwmark,
             dns_servers,
+            scope_label: format!("槽位#{i}"),
         };
         self.slot_tunnels.lock().await.insert(i, ovpn);
         registry.reset_all();
