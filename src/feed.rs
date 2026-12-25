@@ -510,16 +510,17 @@ impl NodeFeed {
         } else {
             5000
         };
-        let res = fetch_one_source(
-            &self.http,
-            url,
-            per_source_cap,
-            &dc,
-            self.fetch_timeout_secs.max(10),
-        )
-        .await?;
-        let _ = atomic_write(&self.snapshot_path, res.0.as_bytes(), 0o600);
-        Ok(res)
+        let is_official = {
+            let h = source_host_of(url).to_ascii_lowercase();
+            h == "vpngate.net" || h.ends_with(".vpngate.net")
+        };
+        // Official endpoint may trickle slowly at ~20KB/s: give curl 85s to finish in background.
+        let budget = if is_official {
+            self.fetch_timeout_secs.max(85)
+        } else {
+            self.fetch_timeout_secs.max(10)
+        };
+        fetch_one_source(&self.http, url, per_source_cap, &dc, budget).await
     }
 
     pub async fn fetch_offline_fallback(&self) -> Result<(String, String, Vec<Node>)> {
@@ -564,10 +565,22 @@ pub fn merge_source_nodes(lists: &[Vec<Node>], max_rows: usize) -> Vec<Node> {
     out
 }
 
-async fn fetch_csv_via_curl(url: &str, timeout_secs: u64) -> Result<String> {
-    let budget = timeout_secs.clamp(10, 120);
+struct CurlFetchOut {
+    text: String,
+    complete: bool,
+}
+
+async fn fetch_csv_via_curl(url: &str, timeout_secs: u64) -> Result<CurlFetchOut> {
+    let budget = timeout_secs.clamp(10, 180);
     let max_time = budget.to_string();
     let connect_time = budget.min(12).to_string();
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path =
+        std::env::temp_dir().join(format!("aimili-curl-{}-{unique}.csv", std::process::id()));
+
     let mut cmd = tokio::process::Command::new("curl");
     cmd.args([
         "--fail",
@@ -582,29 +595,83 @@ async fn fetch_csv_via_curl(url: &str, timeout_secs: u64) -> Result<String> {
         "Accept: text/plain,*/*",
         "-A",
         "Mozilla/5.0 aimili-rs/3.0",
-        "--",
-        url,
+        "--output",
     ])
+    .arg(&tmp_path)
+    .arg("--")
+    .arg(url)
     .stdin(std::process::Stdio::null())
-    .stdout(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::null())
     .stderr(std::process::Stdio::piped())
     .kill_on_drop(true);
-    let out = tokio::time::timeout(Duration::from_secs(budget.saturating_add(5)), cmd.output())
-        .await
-        .context("curl fetch timed out")?
-        .context("spawn curl failed")?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
+
+    let out_res =
+        tokio::time::timeout(Duration::from_secs(budget.saturating_add(6)), cmd.output()).await;
+    let out = match out_res {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(e).context("spawn curl failed");
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            bail!("curl fetch timed out");
+        }
+    };
+
+    if out.status.success() {
+        let raw = std::fs::read(&tmp_path).unwrap_or_default();
+        let _ = std::fs::remove_file(&tmp_path);
+        if raw.len() < 1024 {
+            bail!("curl response too small ({} bytes)", raw.len());
+        }
+        return Ok(CurlFetchOut {
+            text: String::from_utf8_lossy(&raw).to_string(),
+            complete: true,
+        });
+    }
+
+    // curl exit code 28 = operation timed out: official vpngate.net sometimes trickles at ~20KB/s.
+    // Salvage complete validated CSV rows received so far (partial CSVs never overwrite the full offline cache).
+    let code = out.status.code().unwrap_or(-1);
+    if code == 28 {
+        let raw = std::fs::read(&tmp_path).unwrap_or_default();
+        let _ = std::fs::remove_file(&tmp_path);
+        if raw.len() >= 1024 {
+            return Ok(CurlFetchOut {
+                text: String::from_utf8_lossy(&raw).to_string(),
+                complete: false,
+            });
+        }
         bail!(
-            "curl exited {}: {}",
-            out.status.code().unwrap_or(-1),
-            err.trim().chars().take(160).collect::<String>()
+            "curl timed out with insufficient partial data ({} bytes)",
+            raw.len()
         );
     }
-    if out.stdout.len() < 1024 {
-        bail!("curl response too small ({} bytes)", out.stdout.len());
+
+    let _ = std::fs::remove_file(&tmp_path);
+    let err = String::from_utf8_lossy(&out.stderr);
+    bail!(
+        "curl exited {}: {}",
+        code,
+        err.trim().chars().take(160).collect::<String>()
+    );
+}
+
+fn parse_curl_csv_nodes(
+    csv_text: &str,
+    max_rows: usize,
+    dc: &[String],
+    complete: bool,
+) -> Result<Vec<Node>> {
+    let (nodes, _) = valid_snapshot_rows(csv_text, max_rows, dc)?;
+    if !complete && nodes.len() < 15 {
+        bail!(
+            "partial curl CSV only has {} complete nodes (need >=15 to use partial)",
+            nodes.len()
+        );
     }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    Ok(nodes)
 }
 
 async fn fetch_one_source(
@@ -635,25 +702,20 @@ async fn fetch_one_source(
     match via_reqwest {
         Ok(csv_text) => match valid_snapshot_rows(&csv_text, max_rows, dc) {
             Ok((nodes, _)) => Ok((csv_text, nodes)),
-            Err(parse_err) => {
-                // Try OpenSSL-backed curl in case body was mangled; otherwise surface parse error.
-                match fetch_csv_via_curl(url, timeout_secs).await {
-                    Ok(curl_csv) => {
-                        let (nodes, _) = valid_snapshot_rows(&curl_csv, max_rows, dc)?;
-                        Ok((curl_csv, nodes))
-                    }
-                    Err(_) => Err(parse_err),
+            Err(parse_err) => match fetch_csv_via_curl(url, timeout_secs).await {
+                Ok(out) => {
+                    let nodes = parse_curl_csv_nodes(&out.text, max_rows, dc, out.complete)?;
+                    Ok((out.text, nodes))
                 }
-            }
+                Err(_) => Err(parse_err),
+            },
         },
         Err(req_err) => {
-            // rustls supports AEAD ciphers only (no CBC); e.g. vpngate.net serves TLS1.2 CBC only and
-            // resets rustls handshakes. Fall back to system curl (OpenSSL + system CA verification) over HTTPS.
-            let csv_text = fetch_csv_via_curl(url, timeout_secs)
+            let out = fetch_csv_via_curl(url, timeout_secs)
                 .await
                 .with_context(|| format!("{req_err:#}; curl fallback also failed"))?;
-            let (nodes, _) = valid_snapshot_rows(&csv_text, max_rows, dc)?;
-            Ok((csv_text, nodes))
+            let nodes = parse_curl_csv_nodes(&out.text, max_rows, dc, out.complete)?;
+            Ok((out.text, nodes))
         }
     }
 }
@@ -664,9 +726,6 @@ pub fn write_node_config_file(configs_dir: &std::path::Path, node: &Node) -> Res
     write_private_text(&path, &node.config_text)?;
     Ok(path)
 }
-
-#[allow(dead_code)]
-fn _unused_time_helper(_: Duration) {}
 
 #[cfg(test)]
 mod tests {
@@ -813,6 +872,40 @@ mod tests {
         assert_eq!(
             source_host_of("http://[2001:db8::1]:8080/csv"),
             "2001:db8::1"
+        );
+    }
+
+    #[test]
+    fn partial_curl_csv_requires_minimum_complete_nodes_and_skips_broken_tail() {
+        let specs: Vec<(&str, u16, &str, &str)> = (1..=20u8)
+            .map(|i| {
+                let ip: &'static str = Box::leak(format!("10.70.0.{i}").into_boxed_str());
+                (ip, 443, "tcp", "hg-partial.opengw.net")
+            })
+            .collect();
+        let full = make_csv(&specs);
+        let lines: Vec<&str> = full.lines().collect();
+        let mut truncated = lines[..2].join("\n");
+        truncated.push('\n');
+        for l in &lines[2..19] {
+            truncated.push_str(l);
+            truncated.push('\n');
+        }
+        truncated.push_str(&lines[19][..lines[19].len() / 2]);
+
+        let nodes = parse_curl_csv_nodes(&truncated, 300, &[], false)
+            .expect("partial csv with >=15 complete nodes should pass");
+        assert!(
+            nodes.len() >= 15,
+            "expected >=15 complete nodes, got {}",
+            nodes.len()
+        );
+
+        let tiny = format!("{}\n{}", lines[0], lines[1]);
+        assert!(parse_curl_csv_nodes(&tiny, 300, &[], false).is_err());
+        assert_eq!(
+            parse_curl_csv_nodes(&full, 300, &[], true).unwrap().len(),
+            20
         );
     }
 

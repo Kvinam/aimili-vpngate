@@ -1015,8 +1015,8 @@ impl Engine {
                                 .await
                                 .network
                                 .api_fetch_timeout_secs
-                                .max(15)
-                                .saturating_add(20);
+                                .max(85)
+                                .saturating_add(15);
                             if let Ok(Ok(Ok(nodes))) =
                                 tokio::time::timeout(Duration::from_secs(budget), &mut rx).await
                             {
