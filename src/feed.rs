@@ -282,8 +282,9 @@ impl NodeFeed {
         {
             let client = self.http.clone();
             let dc_c = dc.to_vec();
+            let fetch_budget = self.fetch_timeout_secs.max(10);
             set.spawn(async move {
-                let res = fetch_one_source(&client, &url, max_rows, &dc_c).await;
+                let res = fetch_one_source(&client, &url, max_rows, &dc_c, fetch_budget).await;
                 (idx, url, res)
             });
         }
@@ -297,7 +298,7 @@ impl NodeFeed {
             } else if let Ok((_idx, url, Err(e))) = joined {
                 errors.push(format!(
                     "{url}: {}",
-                    e.to_string().chars().take(160).collect::<String>()
+                    format!("{e:#}").chars().take(200).collect::<String>()
                 ));
             }
         }
@@ -328,8 +329,10 @@ impl NodeFeed {
         for (idx, url) in targets.iter().cloned() {
             let client = self.http.clone();
             let dc_c = dc.to_vec();
+            let fetch_budget = self.fetch_timeout_secs.max(10);
             set.spawn(async move {
-                let res = fetch_one_source(&client, &url, per_source_cap, &dc_c).await;
+                let res =
+                    fetch_one_source(&client, &url, per_source_cap, &dc_c, fetch_budget).await;
                 (idx, url, res)
             });
         }
@@ -368,7 +371,7 @@ impl NodeFeed {
                         Some(Ok((_idx, url, Err(e)))) => {
                             errors.push(format!(
                                 "{url}: {}",
-                                e.to_string().chars().take(160).collect::<String>()
+                                format!("{e:#}").chars().take(200).collect::<String>()
                             ));
                             finished_tasks += 1;
                         }
@@ -458,28 +461,98 @@ fn merge_source_nodes(lists: &[Vec<Node>], max_rows: usize) -> Vec<Node> {
     out
 }
 
+async fn fetch_csv_via_curl(url: &str, timeout_secs: u64) -> Result<String> {
+    let budget = timeout_secs.clamp(10, 120);
+    let max_time = budget.to_string();
+    let connect_time = budget.min(12).to_string();
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.args([
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--max-time",
+        &max_time,
+        "--connect-timeout",
+        &connect_time,
+        "-H",
+        "Accept: text/plain,*/*",
+        "-A",
+        "Mozilla/5.0 aimili-rs/3.0",
+        "--",
+        url,
+    ])
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(budget.saturating_add(5)), cmd.output())
+        .await
+        .context("curl fetch timed out")?
+        .context("spawn curl failed")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        bail!(
+            "curl exited {}: {}",
+            out.status.code().unwrap_or(-1),
+            err.trim().chars().take(160).collect::<String>()
+        );
+    }
+    if out.stdout.len() < 1024 {
+        bail!("curl response too small ({} bytes)", out.stdout.len());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
 async fn fetch_one_source(
     client: &reqwest::Client,
     url: &str,
     max_rows: usize,
     dc: &[String],
+    timeout_secs: u64,
 ) -> Result<(String, Vec<Node>)> {
-    let resp = client
-        .get(url)
-        .header("Accept", "text/plain,*/*")
-        .send()
-        .await
-        .with_context(|| format!("GET {url}"))?;
-    if !resp.status().is_success() {
-        bail!("HTTP {}", resp.status().as_u16());
+    let via_reqwest = async {
+        let resp = client
+            .get(url)
+            .header("Accept", "text/plain,*/*")
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        if !resp.status().is_success() {
+            bail!("HTTP {}", resp.status().as_u16());
+        }
+        let bytes = resp.bytes().await.context("read response body")?;
+        if bytes.len() < 1024 {
+            bail!("response too small ({} bytes)", bytes.len());
+        }
+        Ok(String::from_utf8_lossy(&bytes).to_string())
     }
-    let bytes = resp.bytes().await.context("read response body")?;
-    if bytes.len() < 1024 {
-        bail!("response too small ({} bytes)", bytes.len());
+    .await;
+
+    match via_reqwest {
+        Ok(csv_text) => match valid_snapshot_rows(&csv_text, max_rows, dc) {
+            Ok((nodes, _)) => Ok((csv_text, nodes)),
+            Err(parse_err) => {
+                // Try OpenSSL-backed curl in case body was mangled; otherwise surface parse error.
+                match fetch_csv_via_curl(url, timeout_secs).await {
+                    Ok(curl_csv) => {
+                        let (nodes, _) = valid_snapshot_rows(&curl_csv, max_rows, dc)?;
+                        Ok((curl_csv, nodes))
+                    }
+                    Err(_) => Err(parse_err),
+                }
+            }
+        },
+        Err(req_err) => {
+            // rustls supports AEAD ciphers only (no CBC); e.g. vpngate.net serves TLS1.2 CBC only and
+            // resets rustls handshakes. Fall back to system curl (OpenSSL + system CA verification) over HTTPS.
+            let csv_text = fetch_csv_via_curl(url, timeout_secs)
+                .await
+                .with_context(|| format!("{req_err:#}; curl fallback also failed"))?;
+            let (nodes, _) = valid_snapshot_rows(&csv_text, max_rows, dc)?;
+            Ok((csv_text, nodes))
+        }
     }
-    let csv_text = String::from_utf8_lossy(&bytes).to_string();
-    let (nodes, _) = valid_snapshot_rows(&csv_text, max_rows, dc)?;
-    Ok((csv_text, nodes))
 }
 
 pub fn write_node_config_file(configs_dir: &std::path::Path, node: &Node) -> Result<PathBuf> {
@@ -755,5 +828,86 @@ mod tests {
         );
         assert_eq!(nodes.len(), 3);
         assert_eq!(source, format!("url[0]: {url_a}"));
+    }
+    #[tokio::test]
+    async fn fetch_one_source_falls_back_to_curl_when_reqwest_rejected() {
+        // Skip cleanly on systems without curl.
+        let curl_ok = tokio::process::Command::new("curl")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !curl_ok {
+            return;
+        }
+
+        let csv = make_csv(&[
+            ("10.66.0.1", 443, "tcp", "hg-cb1.opengw.net"),
+            ("10.66.0.2", 443, "tcp", "hg-cb2.opengw.net"),
+            ("10.66.0.3", 443, "tcp", "hg-cb3.opengw.net"),
+        ]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter_srv = counter.clone();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let csv_c = csv.clone();
+                let n = counter_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let mut total = 0usize;
+                    loop {
+                        match tokio::time::timeout(
+                            Duration::from_secs(2),
+                            sock.read(&mut buf[total..]),
+                        )
+                        .await
+                        {
+                            Ok(Ok(0)) | Err(_) => break,
+                            Ok(Ok(k)) => {
+                                total += k;
+                                if buf[..total].windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                            Ok(Err(_)) => break,
+                        }
+                    }
+                    // First request (reqwest) gets 503; subsequent request (curl fallback) gets 200 CSV.
+                    let (status, body) = if n == 0 {
+                        ("503 Service Unavailable", "busy".to_string())
+                    } else {
+                        ("200 OK", csv_c)
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: text/csv\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let url = format!("http://{addr}/vpngate.csv");
+        let (_csv, nodes) = fetch_one_source(&client, &url, 300, &[], 10)
+            .await
+            .expect("curl fallback should succeed after reqwest 503");
+        assert_eq!(nodes.len(), 3);
+        assert!(counter.load(std::sync::atomic::Ordering::SeqCst) >= 2);
     }
 }

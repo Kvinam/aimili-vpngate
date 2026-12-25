@@ -243,6 +243,8 @@ pub fn build_openvpn_args(
         "--auth-user-pass".into(),
         spec.auth_file.to_string_lossy().into_owned(),
         "--auth-nocache".into(),
+        "--remote-cert-tls".into(),
+        "server".into(),
     ];
     if spec.persistent {
         a.extend(["--connect-retry-max".into(), "infinite".into()]);
@@ -637,6 +639,7 @@ mod tests {
         let joined = args.join(" ");
         assert!(joined.contains("--data-ciphers"));
         assert!(joined.contains("--route-nopull"));
+        assert!(joined.contains("--remote-cert-tls server"));
         assert!(joined.contains("infinite"));
         assert!(joined.contains("AIMILI_RS_OWNER abc"));
         let logs = vec!["PUSH: Received control message: 'PUSH_REPLY,route-gateway 10.0.0.1,dhcp-option DNS 10.8.0.1,dhcp-option DNS 1.1.1.1'".to_string()];
