@@ -775,6 +775,20 @@ function ipTypeLabel(t) {
   if (t === 'unknown') return '<span class="badge b-gray">未知</span>';
   return '<span class="badge b-gray">未识别</span>';
 }
+function reasonLabel(r) {
+  const map = {
+    'asn_isp': 'ASN 属于宽带运营商（住宅/固定宽带）',
+    'asn_hosting': 'ASN 属于机房/数据中心网络',
+    'asn_education_research': '教育/科研网络机房（非家庭宽带，归入机房类）',
+    'secondary_mobile': 'IP 库标记为移动网络',
+    'mobile_asn': '移动运营商网络',
+    'secondary_datacenter': 'IP 库标记为数据中心/机房',
+    'proxy_provider_datacenter': 'VPN/代理服务商机房网络',
+    'official_vpn_org_server': 'SoftEther/筑波大学官方 VPN 机构服务器（非家庭宽带，归入机房类）',
+    'network_type_unconfirmed': 'IP 情报源未给出明确住宅/机房标记（后台周期重查确认）'
+  };
+  return map[r] || (r || '');
+}
 function ipTypePlain(t) {
   return { residential: '住宅', mobile: '移动', hosting: '机房', unknown: '未知' }[t] || '未识别';
 }
@@ -1201,7 +1215,7 @@ function renderNodeTable() {
       '<td class="mono" style="color:#e2e8f0">' + esc(n.ip) + '<span style="color:var(--muted)">:' + n.remote_port + '</span></td>' +
       '<td><span class="badge ' + (isTcp ? 'b-purple' : 'b-blue') + '">' + (isTcp ? 'TCP' : 'UDP') + '</span></td>' +
       '<td>' + ipTypeLabel(n.ip_type) + '</td>' +
-      '<td title="' + esc(n.ip_type_reason || '') + '">' + esc((n.owner || n.as_name || '—').slice(0, 24)) + '<div style="color:var(--muted);font-size:11px;margin-top:2px">' + esc((n.location || '').slice(0, 28)) + '</div></td>' +
+      '<td title="' + esc(reasonLabel(n.ip_type_reason)) + '">' + esc((n.owner || n.as_name || '—').slice(0, 24)) + '<div style="color:var(--muted);font-size:11px;margin-top:2px">' + esc((n.location || '').slice(0, 28)) + '</div></td>' +
       '<td class="mono">' + latencyCellHtml(n) + '</td>' +
       '<td title="' + esc(stTip) + '">' + stBadge + '</td>' +
       '<td class="node-op">' +
