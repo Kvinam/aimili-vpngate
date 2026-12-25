@@ -2790,6 +2790,10 @@ impl Engine {
             .filter(|n| n.probe_status == "available")
             .count();
         let testing = nodes.iter().filter(|n| n.probe_status == "testing").count();
+        let unavailable = nodes
+            .iter()
+            .filter(|n| n.probe_status == "unavailable")
+            .count();
         let not_checked = nodes
             .iter()
             .filter(|n| n.probe_status == "not_checked")
@@ -2832,6 +2836,7 @@ impl Engine {
             "node_stats": {
                 "total": total,
                 "available": available,
+                "unavailable": unavailable,
                 "testing": testing,
                 "not_checked": not_checked,
                 "queued": queued,
