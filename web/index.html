@@ -1708,6 +1708,7 @@ function collectSocks5Opts() {
     filter: $('s5-filter').value,
     include_main: $('s5-inc-main').checked,
     include_auth: $('s5-inc-auth') ? $('s5-inc-auth').checked : true,
+    include_cc: $('s5-inc-cc') ? $('s5-inc-cc').checked : true,
     slots: slots,
     host_override: $('s5-host-override') ? $('s5-host-override').value : ''
   };
@@ -1728,7 +1729,7 @@ async function openSocks5Export() {
       '<span>槽位 #' + Number(s.slot) + ' · 端口 ' + Number(s.port) + '（' + esc(stTxt) + ' · ' + esc(nodeTxt) + '）</span></label>';
   }
   const authAttr = proxyAuth ? 'checked' : 'disabled';
-  const authNote = proxyAuth ? '已启用代理认证' : '未启用代理认证（勾选无效，自动忽略）';
+  const authNote = (proxyAuth ? '认证信息来自已启用的代理认证设置' : '未启用代理认证（账号密码开关不生效）') + '；国家代码示例：主代理 #US，槽位 #TH-0';
   const html = '<div class="small-note" style="margin-bottom:12px">按选项实时生成纯文本列表，每行一个 SOCKS5 入口，可一键复制或下载 .txt。给别的电脑/手机用时可在「地址覆盖」里填服务器 IP。</div>' +
     '<div class="form-grid-2">' +
       '<div class="field"><label>导出格式</label>' +
@@ -1748,6 +1749,7 @@ async function openSocks5Export() {
       '<div class="field"><label>包含范围</label><div style="display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;min-height:34px">' +
         '<label class="check-label"><input type="checkbox" id="s5-inc-main" checked onchange="refreshSocks5Export()"><span>包含主代理</span></label>' +
         '<label class="check-label"><input type="checkbox" id="s5-inc-auth" ' + authAttr + ' onchange="refreshSocks5Export()"><span>带账号密码</span></label>' +
+        '<label class="check-label"><input type="checkbox" id="s5-inc-cc" checked onchange="refreshSocks5Export()"><span>带国家代码</span></label>' +
       '</div><div class="small-note">' + authNote + '</div></div>' +
       '<div class="field"><label>地址覆盖（可选，给外部客户端用时填服务器 IP）</label>' +
         '<input class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="s5-host-override" placeholder="留空 = 默认本地地址；如填 2a02:... 或域名" oninput="scheduleSocks5Refresh()">' +

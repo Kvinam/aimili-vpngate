@@ -222,6 +222,19 @@ pub fn format_socks5_endpoint(
     }
 }
 
+/// Append a country/slot label tag to an exported endpoint line.
+/// URL format uses standard URI fragment "#TAG"; plain formats use " #TAG" suffix so host:port stays clean.
+pub fn append_export_tag(line: &str, tag: &str, format: &str) -> String {
+    if tag.is_empty() {
+        return line.to_string();
+    }
+    if format == "hostport" || format == "ipauth" {
+        format!("{line} #{tag}")
+    } else {
+        format!("{line}#{tag}")
+    }
+}
+
 impl Engine {
     pub async fn new(
         paths: Paths,
@@ -2382,6 +2395,10 @@ impl Engine {
             .get("include_auth")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
+        let include_cc = payload
+            .get("include_cc")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
 
         let raw_override = payload
             .get("host_override")
@@ -2431,6 +2448,17 @@ impl Engine {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             if pass_filter(st_status, eg_ok, false) {
+                let cc_raw = m
+                    .get("country_short")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_uppercase();
+                let tag = if cc_raw.is_empty() {
+                    "MAIN".to_string()
+                } else {
+                    cc_raw.clone()
+                };
                 let port = s.proxy.main_port;
                 let default_host = s.proxy.main_host.as_str();
                 let eff_host = if host_override.is_empty() {
@@ -2438,13 +2466,18 @@ impl Engine {
                 } else {
                     host_override
                 };
-                let val =
+                let base =
                     format_socks5_endpoint(eff_host, port, auth.as_ref(), format, include_auth);
+                let val = if include_cc {
+                    append_export_tag(&base, &tag, format)
+                } else {
+                    base
+                };
                 lines.push(val.clone());
                 items.push(json!({
                     "kind": "main", "slot": Value::Null, "label": "主代理", "host": eff_host, "port": port,
-                    "country": m.get("country").and_then(|v| v.as_str()).unwrap_or(""),
-                    "exit_ip": m.get("exit_ip").and_then(|v| v.as_str()).unwrap_or(""),
+                    "country": m.get("country").and_then(|v| v.as_str()).unwrap_or(""), "country_short": cc_raw,
+                    "tag": tag, "exit_ip": m.get("exit_ip").and_then(|v| v.as_str()).unwrap_or(""),
                     "status": st_status, "egress_ok": eg_ok, "paused": false, "value": val
                 }));
             }
@@ -2458,18 +2491,31 @@ impl Engine {
                 }
             }
             let paused = s.multi_exit.paused_slots.contains(i);
-            let (st_status, country, exit_ip, eg_ok) = match live.get(i) {
+            let (st_status, country, cc_raw, exit_ip, eg_ok) = match live.get(i) {
                 Some(st) => (
                     st.status.clone(),
                     st.country.clone(),
+                    st.country_short.trim().to_ascii_uppercase(),
                     st.exit_ip.clone(),
                     st.egress_ok,
                 ),
-                None => ("pending".to_string(), String::new(), String::new(), false),
+                None => (
+                    "pending".to_string(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    false,
+                ),
             };
             if !pass_filter(&st_status, eg_ok, paused) {
                 continue;
             }
+            let cc_prefix = if cc_raw.is_empty() {
+                "XX"
+            } else {
+                cc_raw.as_str()
+            };
+            let tag = format!("{cc_prefix}-{i}");
             let port = s.proxy.slot_port(*i);
             let default_host = s.proxy.slot_host.as_str();
             let eff_host = if host_override.is_empty() {
@@ -2477,11 +2523,16 @@ impl Engine {
             } else {
                 host_override
             };
-            let val = format_socks5_endpoint(eff_host, port, auth.as_ref(), format, include_auth);
+            let base = format_socks5_endpoint(eff_host, port, auth.as_ref(), format, include_auth);
+            let val = if include_cc {
+                append_export_tag(&base, &tag, format)
+            } else {
+                base
+            };
             lines.push(val.clone());
             items.push(json!({
                 "kind": "slot", "slot": i, "label": format!("槽位 #{i}"), "host": eff_host, "port": port,
-                "country": country, "exit_ip": exit_ip,
+                "country": country, "country_short": cc_raw, "tag": tag, "exit_ip": exit_ip,
                 "status": st_status, "egress_ok": eg_ok, "paused": paused, "value": val
             }));
         }
@@ -2492,6 +2543,7 @@ impl Engine {
             "text": lines.join("\n"),
             "items": items,
             "proxy_auth_enabled": auth.is_some(),
+            "include_cc": include_cc,
             "format": format,
         })
     }
@@ -3289,7 +3341,7 @@ mod probe_cooldown_tests {
 
 #[cfg(test)]
 mod socks5_export_tests {
-    use super::format_socks5_endpoint;
+    use super::{append_export_tag, format_socks5_endpoint};
 
     #[test]
     fn format_socks5_endpoint_variants() {
@@ -3325,6 +3377,22 @@ mod socks5_export_tests {
         assert_eq!(
             format_socks5_endpoint("2a02:180:6:1::697", 17929, auth.as_ref(), "ipauth", true),
             "[2a02:180:6:1::697]:17929:alice:p@ss word"
+        );
+        assert_eq!(
+            append_export_tag("socks5://127.0.0.1:17928", "TH-0", "url"),
+            "socks5://127.0.0.1:17928#TH-0"
+        );
+        assert_eq!(
+            append_export_tag("127.0.0.1:17928", "JP-1", "hostport"),
+            "127.0.0.1:17928 #JP-1"
+        );
+        assert_eq!(
+            append_export_tag("127.0.0.1:17928:u:p", "US-2", "ipauth"),
+            "127.0.0.1:17928:u:p #US-2"
+        );
+        assert_eq!(
+            append_export_tag("socks5://127.0.0.1:7928", "US", "url"),
+            "socks5://127.0.0.1:7928#US"
         );
     }
 }
