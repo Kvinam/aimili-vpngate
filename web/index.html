@@ -506,6 +506,8 @@ hr.sep { border: 0; border-top: 1px solid var(--border-card); margin: 16px 0; }
 .table-wrap { overflow-x: auto; border: 1px solid var(--border-card); border-radius: var(--radius-cards); background: var(--surface-white-card); }
 [data-theme="dark"] .table-wrap { background: var(--card-bg); }
 table { width: 100%; border-collapse: separate; border-spacing: 0; min-width: 1000px; }
+.nowrap-cell { white-space: nowrap; }
+.isp-cell { max-width: 210px; overflow-wrap: break-word; word-break: normal; }
 .node-op { min-width: 246px; width: 246px; }
 .node-op .btn.sm { padding: 3px 8px; font-size: 12px; line-height: 1.35; }
 .node-op select { width: auto; max-width: 92px; height: 26px; padding: 2px 22px 2px 6px; font-size: 12px; }
@@ -1644,11 +1646,11 @@ function renderNodeTable() {
     const slotSelect = activeIdx.length ? '<select class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="slot-sel-' + esc(n.id) + '">' + optsSlots + '</select>' : '';
     const isFav = favIds.includes(n.id);
     return '<tr>' +
-      '<td><span class="cc-tag">' + esc(n.country_short) + '</span><span style="color:var(--text-dim)">' + esc(n.country) + '</span></td>' +
-      '<td class="mono ip-copy" title="点击复制 IP" data-ip="' + esc(n.ip) + '" onclick="copyIpText(this)">' + esc(n.ip) + '<span style="color:var(--muted)">:' + n.remote_port + '</span></td>' +
-      '<td><span class="badge proto-tag" data-proto="' + (isTcp ? 'tcp' : 'udp') + '">' + (isTcp ? 'TCP' : 'UDP') + '</span></td>' +
-      '<td>' + ipTypeLabel(n.ip_type) + '</td>' +
-      '<td title="' + esc(reasonLabel(n.ip_type_reason)) + '">' + esc((n.owner || n.as_name || '—').slice(0, 24)) + '<div style="color:var(--muted);font-size:11px;margin-top:2px">' + esc((n.location || '').slice(0, 28)) + '</div></td>' +
+      '<td class="nowrap-cell"><span class="cc-tag">' + esc(n.country_short) + '</span><span style="color:var(--text-dim)">' + esc(n.country) + '</span></td>' +
+      '<td class="mono ip-copy nowrap-cell" title="点击复制 IP" data-ip="' + esc(n.ip) + '" onclick="copyIpText(this)">' + esc(n.ip) + '<span style="color:var(--muted)">:' + n.remote_port + '</span></td>' +
+      '<td class="nowrap-cell"><span class="badge proto-tag" data-proto="' + (isTcp ? 'tcp' : 'udp') + '">' + (isTcp ? 'TCP' : 'UDP') + '</span></td>' +
+      '<td class="nowrap-cell">' + ipTypeLabel(n.ip_type) + '</td>' +
+      '<td class="isp-cell" title="' + esc((n.owner || '') + ' · ' + reasonLabel(n.ip_type_reason)) + '">' + esc(n.owner || n.as_name || '—') + '<div style="color:var(--muted);font-size:11px;margin-top:1px">' + esc(n.location || '') + '</div></td>' +
       '<td>' + latencyCellHtml(n) + '</td>' +
       '<td title="' + esc(stTip) + '">' + stBadge + '</td>' +
       '<td class="node-op">' +
