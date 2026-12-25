@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "aimili"
-version = "3.0.0-alpha.31"
+version = "3.0.0-alpha.32"
 dependencies = [
  "anyhow",
  "axum",
