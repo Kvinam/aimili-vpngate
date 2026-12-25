@@ -545,6 +545,17 @@ impl Engine {
                         _ = sd.changed() => break,
                         _ = tokio::time::sleep(Duration::from_secs(secs)) => {}
                     }
+                    let got_official_after_sleep = {
+                        let st = eng.scan_state.read().await;
+                        st.get("official_in_pool")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(true)
+                    };
+                    if (!got_official && got_official_after_sleep)
+                        || eng.official_backfill_busy.load(Ordering::SeqCst)
+                    {
+                        continue;
+                    }
                     if let Err(e) = eng.refresh_nodes().await {
                         eng.log(
                             "WARNING",
@@ -729,7 +740,10 @@ impl Engine {
             }
             if let Some(old) = prev_map.get(&n.id) {
                 merge_enrichment_only(&mut n, old);
-                if matches!(old.probe_status.as_str(), "available" | "unavailable") {
+                if matches!(
+                    old.probe_status.as_str(),
+                    "available" | "unavailable" | "testing" | "queued"
+                ) {
                     n.probe_status = old.probe_status.clone();
                     n.probe_message = old.probe_message.clone();
                     n.probed_at = old.probed_at;
@@ -800,7 +814,7 @@ impl Engine {
         // Race mode, or custom URLs without official vpngate.net: run standard merge/race directly.
         if s.network.fetch_mode == "race" || feed.official_urls().is_empty() {
             let (source, _csv, fetched) = feed.fetch_best_csv().await?;
-            let total = self.apply_fetched_nodes(fetched, false, max_rows).await?;
+            let total = self.apply_fetched_nodes(fetched, true, max_rows).await?;
             let now = now_ts();
             let official_in_pool = s.network.fetch_mode != "race"
                 || source.starts_with("官方源")
@@ -918,7 +932,7 @@ impl Engine {
             }
             mirror_set.abort_all();
             let merged = crate::feed::merge_source_nodes(&lists, max_rows);
-            let total = self.apply_fetched_nodes(merged, false, max_rows).await?;
+            let total = self.apply_fetched_nodes(merged, true, max_rows).await?;
             let now = now_ts();
             let label = if mirror_total == 0 {
                 crate::feed::short_source_name(&official_url)
@@ -3872,5 +3886,64 @@ mod pool_merge_tests {
             .await
             .unwrap();
         assert_eq!(t2, 1);
+    }
+
+    #[tokio::test]
+    async fn refresh_union_never_drops_or_resets_inflight_testing_nodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().join("data"), dir.path().join("config.toml"));
+        let mut settings = Settings::default();
+        settings.openvpn.binary = "missing-openvpn-for-test".to_string();
+        let eng = Engine::new(paths, settings, crate::logging::new_shared_log_buffer())
+            .await
+            .expect("engine init");
+
+        let mut inflight =
+            probe_cooldown_tests::mk_node("INFLIGHT_1", 100, "testing", 5.0, now_ts());
+        inflight.probe_message = "正在检测中…".to_string();
+        inflight.config_text = "client\nremote 5.5.5.5 443\n".to_string();
+        let untested =
+            probe_cooldown_tests::mk_node("OLD_UNTESTED", 50, "not_checked", 0.0, now_ts());
+        {
+            let mut g = eng.nodes.write().await;
+            *g = vec![inflight, untested];
+        }
+
+        let mut fresh =
+            probe_cooldown_tests::mk_node("FRESH_OFFICIAL", 90, "not_checked", 0.0, now_ts());
+        fresh.config_text = "client\nremote 9.9.9.9 443\n".to_string();
+        let total = eng
+            .apply_fetched_nodes(vec![fresh], true, 300)
+            .await
+            .unwrap();
+        assert_eq!(
+            total, 3,
+            "existing untested and testing nodes must be kept on refresh"
+        );
+        {
+            let g = eng.nodes.read().await;
+            let inf = g.iter().find(|n| n.id == "INFLIGHT_1").unwrap();
+            assert_eq!(
+                inf.probe_status, "testing",
+                "in-flight status must survive refresh"
+            );
+        }
+
+        {
+            let mut list = eng.nodes.write().await;
+            if let Some(dst) = list.iter_mut().find(|x| x.id == "INFLIGHT_1") {
+                dst.probe_status = "available".to_string();
+                dst.probed_at = now_ts();
+            }
+        }
+        let g = eng.nodes.read().await;
+        assert_eq!(
+            g.iter().filter(|n| n.probe_status == "available").count(),
+            1
+        );
+        assert_eq!(
+            g.iter().filter(|n| n.probe_status == "not_checked").count(),
+            2
+        );
     }
 }
