@@ -670,6 +670,66 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
   #overview-stats > .stat-card:last-child { border-bottom: 0; }
   .kv-4 { grid-template-columns: 1fr; }
 }
+
+/* Visual polish: aligned overview, refined surfaces & high-contrast dark theme */
+:root { --red-soft-border: #fecaca; }
+[data-theme="dark"] {
+  --green: #34d399;
+  --green-soft: rgba(16, 185, 129, 0.13);
+  --green-soft-border: rgba(16, 185, 129, 0.32);
+  --red: #f87171;
+  --red-soft: rgba(239, 68, 68, 0.13);
+  --red-soft-border: rgba(239, 68, 68, 0.32);
+  --purple: #c084fc;
+  --purple-soft: rgba(168, 85, 247, 0.15);
+  --purple-soft-border: rgba(168, 85, 247, 0.32);
+  --amber: #fbbf24;
+  --amber-soft: rgba(245, 158, 11, 0.14);
+  --amber-soft-border: rgba(245, 158, 11, 0.32);
+  --icon-tile-bg: rgba(59, 130, 246, 0.15);
+  --accent-strong: #1d4ed8;
+}
+.btn.red { border-color: var(--red-soft-border); }
+[data-theme="dark"] .btn.green { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.35); color: #34d399; }
+[data-theme="dark"] .btn.green:hover { background: rgba(16, 185, 129, 0.24); border-color: rgba(16, 185, 129, 0.55); color: #6ee7b7; }
+[data-theme="dark"] .btn.red { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.35); color: #f87171; }
+[data-theme="dark"] .btn.red:hover { background: rgba(239, 68, 68, 0.24); border-color: rgba(239, 68, 68, 0.55); color: #fca5a5; }
+[data-theme="dark"] .btn.fav-btn[data-fav="1"], [data-theme="dark"] .btn.fav-on { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.38); color: #fcd34d; }
+[data-theme="dark"] .btn.fav-btn[data-fav="1"]:hover, [data-theme="dark"] .btn.fav-on:hover { color: #fde68a; background: rgba(245, 158, 11, 0.22); border-color: rgba(245, 158, 11, 0.55); }
+[data-theme="dark"] .h-ico { color: #93c5fd; background: rgba(59, 130, 246, 0.15); }
+[data-theme="dark"] .h-ico:hover, [data-theme="dark"] .card:hover .h-ico { background: var(--color-corporate-blue); color: #ffffff; }
+[data-theme="dark"] .si-blue { color: #93c5fd; background: rgba(59, 130, 246, 0.15); }
+[data-theme="dark"] .si-green { color: #34d399; background: rgba(16, 185, 129, 0.15); }
+[data-theme="dark"] .si-purple { color: #c084fc; background: rgba(168, 85, 247, 0.16); }
+[data-theme="dark"] .si-amber { color: #fbbf24; background: rgba(245, 158, 11, 0.15); }
+[data-theme="dark"] .card h2 { border-bottom-color: rgba(51, 65, 85, 0.75); }
+
+/* Unified proxy address bar */
+.proxy-line { background: var(--surface); border: 1px solid var(--border-card); border-radius: 8px; padding: 6px 6px 6px 12px; gap: 10px; flex-wrap: nowrap; align-items: center; }
+.proxy-line code { background: transparent; border: 0; padding: 0; font-size: 13px; min-width: 0; flex: 1; }
+.proxy-line .btn { flex: none; }
+.proxy-line > .small-note { flex: none; }
+@media (max-width: 520px) { .proxy-line { flex-wrap: wrap; } .proxy-line code { flex-basis: calc(100% - 40px); } }
+
+/* Clean empty message spacing */
+.msg:empty, .exit-msg:empty { display: none; margin: 0 !important; }
+
+/* Latency sort header indicator */
+.sort-hint { display: inline-block; min-width: 20px; text-align: center; margin-left: 4px; font-size: 11px; font-weight: 600; line-height: 1.4; border-radius: 4px; padding: 0 4px; vertical-align: middle; color: var(--muted); }
+
+/* Table ISP & location tidy wrapping */
+.isp-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.4; color: var(--text); }
+.isp-loc { color: var(--muted); font-size: 11px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.isp-flex { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.isp-ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; font-size: 12px; color: var(--muted); }
+#overview-stats > .stat-card .stat-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Dark-theme contrast for blue pills, links and sort indicator */
+:root { --sort-active-color: var(--color-corporate-blue); --sort-active-bg: var(--accent-soft); }
+[data-theme="dark"] { --sort-active-color: #93c5fd; --sort-active-bg: rgba(59, 130, 246, 0.2); }
+[data-theme="dark"] .cc-tag, [data-theme="dark"] .exit-num { color: #93c5fd; background: rgba(59, 130, 246, 0.18); border-color: rgba(59, 130, 246, 0.32); }
+[data-theme="dark"] .ip-copy:hover { color: #93c5fd !important; }
+[data-theme="dark"] a:not(.btn) { color: #93c5fd; }
 </style>
 </head>
 <body>
@@ -863,7 +923,7 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
     <div class="table-wrap">
       <table>
         <thead><tr>
-          <th>国家</th><th>IP / 端口</th><th>协议</th><th>IP 类型</th><th>ISP / 位置</th><th id="th-lat-sort" title="点击切换延迟排序（默认 → 隧道延迟 ↑ → TCP 延迟 ↑）；TCP 为本机握手延迟，隧道为 OpenVPN 隧道出口实测" style="cursor:pointer" onclick="cycleLatencySort()">延迟 / 实测 <span id="lat-sort-arrow">⇅</span></th><th>状态</th><th>操作</th>
+          <th>国家</th><th>IP / 端口</th><th>协议</th><th>IP 类型</th><th>ISP / 位置</th><th id="th-lat-sort" title="点击切换延迟排序（默认 → 隧道延迟 ↑ → TCP 延迟 ↑）；TCP 为本机握手延迟，隧道为 OpenVPN 隧道出口实测" style="cursor:pointer" onclick="cycleLatencySort()">延迟 / 实测 <span class="sort-hint" id="lat-sort-arrow">⇅</span></th><th>状态</th><th>操作</th>
         </tr></thead>
         <tbody id="nodes-tbody"><tr><td colspan="8" class="sub">加载中…</td></tr></tbody>
       </table>
@@ -1196,9 +1256,9 @@ function renderOverview(d) {
   const svgWrap = inner => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + inner + '</svg>';
   el.innerHTML =
     '<div class="stat-card"><div class="stat-top"><span class="stat-label">主出口状态</span><span class="stat-ico group si-green">' + svgWrap('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>') + '</span></div><div class="stat-val">' + stText + '</div><div class="stat-sub mono">' + mainSub + '</div></div>' +
-    '<div class="stat-card"><div class="stat-top"><span class="stat-label">主代理入口（SOCKS5 / HTTP）</span><span class="stat-ico group si-blue">' + svgWrap('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>') + '</span></div><div class="stat-val mono" style="font-size:20px">' + esc(proxyAddr) + '</div><div class="stat-sub">同机 3x-ui 添加 Socks 出站直接用</div></div>' +
+    '<div class="stat-card"><div class="stat-top"><span class="stat-label">主代理入口</span><span class="stat-ico group si-blue">' + svgWrap('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>') + '</span></div><div class="stat-val mono" style="font-size:20px">' + esc(proxyAddr) + '</div><div class="stat-sub">Socks5/HTTP · 同机 3x-ui 直连</div></div>' +
     '<div class="stat-card"><div class="stat-top"><span class="stat-label">可用节点 / 节点池</span><span class="stat-ico group si-purple">' + svgWrap('<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/>') + '</span></div><div class="stat-val">' + (ns.available || 0) + ' <span style="font-size:14px;color:var(--muted);font-weight:500">/ ' + (ns.total || 0) + '</span></div><div class="stat-sub">住宅/移动 ' + (ns.residential || 0) + ' · 机房 ' + (ns.hosting || 0) + '</div></div>' +
-    '<div class="stat-card"><div class="stat-top"><span class="stat-label">多出口槽位</span><span class="stat-ico group si-amber">' + svgWrap('<path d="M12 2 2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>') + '</span></div><div class="stat-val">' + activeCount + ' <span style="font-size:14px;color:var(--muted);font-weight:500">个槽位</span></div><div class="stat-sub">' + (nw.ipv6_only ? 'IPv6-only · DNS64/NAT64' : 'IPv4 / 双栈网络') + ' · 独立代理端口</div></div>';
+    '<div class="stat-card"><div class="stat-top"><span class="stat-label">多出口槽位</span><span class="stat-ico group si-amber">' + svgWrap('<path d="M12 2 2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>') + '</span></div><div class="stat-val">' + activeCount + ' <span style="font-size:14px;color:var(--muted);font-weight:500">个槽位</span></div><div class="stat-sub">' + (nw.ipv6_only ? 'NAT64 适配 · 独立端口' : '双栈网络 · 独立端口') + '</div></div>';
 }
 
 function renderHeaderAndMain(d) {
@@ -1224,12 +1284,14 @@ function renderHeaderAndMain(d) {
       <div><span class="k" title="通过 OpenVPN 隧道实测出口接口的请求耗时（含隧道 DNS 与 HTTP 往返），非纯 Ping">隧道延迟 / 设备</span>${m.latency_ms ? esc(m.latency_ms) + ' ms' : '—'} · <span class="mono">${esc(m.device || '')}</span></div>
     </div>
     <div class="proxy-line"><span class="small-note">代理：</span><code>${esc(m.proxy_url || '')}</code><button class="btn sm rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick='copyText(${JSON.stringify(m.proxy_url || '')})'>复制</button></div>
-    <div class="msg">${esc(m.message || '')}</div>
+    <div class="msg" id="main-msg"></div>
     <div class="actions">
       <button class="btn sm primary rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="connectMainAuto()">自动换节点 / 重连</button>
       ${m.enabled ? '<button class="btn sm red rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="disconnectMain()">断开主连接</button>' : '<button class="btn sm green rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="connectMainAuto()">连接主出口</button>'}
       <button class="btn sm rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="testProxy(${Number(m.proxy_port || 7928)})">测试主代理出口</button>
     </div>`;
+  const mm = $('main-msg');
+  if (mm) { const txt = m.message || ''; mm.textContent = (txt && txt !== '出口正常' && txt !== '主出口运行正常') ? txt : ''; }
   renderScanInfoLine(d);
   const ns = d.node_stats || {};
   const nnum = v => Number(v || 0);
@@ -1431,7 +1493,7 @@ function renderSlots(slotData) {
     liveEl.innerHTML = '<div class="exit-info-grid">' +
       '<div class="exit-kv"><span class="k">当前节点</span>' + esc(s.country || '—') + ' <span class="mono">' + esc(s.ip || '') + '</span></div>' +
       '<div class="exit-kv"><span class="k">真实出口 IP</span><span class="mono" style="color:var(--green);font-weight:700">' + esc(s.exit_ip || '—') + '</span> <span class="small-note">· ' + esc(s.device || '') + '</span></div>' +
-      '<div class="exit-kv"><span class="k">IP 类型 / ISP</span>' + ipTypeLabel(s.ip_type) + ' <span class="small-note">' + esc((s.owner || '').slice(0, 18)) + '</span></div>' +
+      '<div class="exit-kv"><span class="k">IP 类型 / ISP</span><div class="isp-flex" title="' + esc(s.owner || '') + '">' + ipTypeLabel(s.ip_type) + '<span class="isp-ellipsis">' + esc(s.owner || '—') + '</span></div></div>' +
       '<div class="exit-kv"><span class="k">本地代理地址（Socks5 / HTTP）</span><div class="exit-proxy-cell"><code title="' + socks + '">' + socks + '</code><button class="btn sm rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick=\'copyText(' + jsStr(s.socks5_url || '') + ")\">复制</button></div></div>" +
     '</div>';
     setValIfClean('sl-c-' + i, cm[String(i)] != null ? cm[String(i)] : '');
@@ -1709,10 +1771,24 @@ function updateLatencySortHeader() {
   const sel = $('n-sort');
   const mode = sel ? sel.value : 'default';
   const arrow = $('lat-sort-arrow');
+  const th = $('th-lat-sort');
   if (!arrow) return;
-  if (mode === 'tunnel') { arrow.textContent = '隧道↑'; arrow.style.color = 'var(--color-corporate-blue)'; }
-  else if (mode === 'tcp') { arrow.textContent = 'TCP↑'; arrow.style.color = 'var(--color-corporate-blue)'; }
-  else { arrow.textContent = '⇅'; arrow.style.color = ''; }
+  if (mode === 'tunnel') {
+    arrow.textContent = '↑';
+    arrow.style.color = 'var(--sort-active-color)';
+    arrow.style.backgroundColor = 'var(--sort-active-bg)';
+    if (th) th.title = '当前：按隧道实测延迟从低到高（点击切换为 TCP 握手延迟升序）';
+  } else if (mode === 'tcp') {
+    arrow.textContent = '↑';
+    arrow.style.color = 'var(--sort-active-color)';
+    arrow.style.backgroundColor = 'var(--sort-active-bg)';
+    if (th) th.title = '当前：按 TCP 握手延迟从低到高（点击恢复默认评分排序）';
+  } else {
+    arrow.textContent = '⇅';
+    arrow.style.color = '';
+    arrow.style.backgroundColor = '';
+    if (th) th.title = '点击切换延迟排序：默认评分 → 隧道延迟升序 → TCP 延迟升序';
+  }
 }
 function cycleLatencySort() {
   const sel = $('n-sort');
@@ -1755,7 +1831,7 @@ function renderNodeTable() {
       '<td class="mono ip-copy nowrap-cell" title="点击复制 IP" data-ip="' + esc(n.ip) + '" onclick="copyIpText(this)">' + esc(n.ip) + '<span style="color:var(--muted)">:' + n.remote_port + '</span></td>' +
       '<td class="nowrap-cell"><span class="badge proto-tag" data-proto="' + (isTcp ? 'tcp' : 'udp') + '">' + (isTcp ? 'TCP' : 'UDP') + '</span></td>' +
       '<td class="nowrap-cell">' + ipTypeLabel(n.ip_type) + '</td>' +
-      '<td class="isp-cell" title="' + esc((n.owner || '') + ' · ' + reasonLabel(n.ip_type_reason)) + '">' + esc(n.owner || n.as_name || '—') + '<div style="color:var(--muted);font-size:11px;margin-top:1px">' + esc(n.location || '') + '</div></td>' +
+      '<td class="isp-cell" title="' + esc(((n.owner || n.as_name || '') + (n.location ? ' · ' + n.location : '')) + ' · ' + reasonLabel(n.ip_type_reason)) + '"><span class="isp-name">' + esc(n.owner || n.as_name || '—') + '</span><div class="isp-loc">' + esc(n.location || '') + '</div></td>' +
       '<td>' + latencyCellHtml(n) + '</td>' +
       '<td title="' + esc(stTip) + '">' + stBadge + '</td>' +
       '<td class="node-op">' +
