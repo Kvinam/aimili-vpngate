@@ -241,6 +241,7 @@ pub struct OpenVpnSettings {
     pub ready_timeout_secs: u64,
     pub connect_timeout_secs: u64,
     pub probe_workers: usize,
+    pub probe_batch_size: usize,
     pub tcp_prescreen_concurrency: usize,
     pub slot_dial_concurrency: usize,
 }
@@ -254,6 +255,7 @@ impl Default for OpenVpnSettings {
             ready_timeout_secs: 25,
             connect_timeout_secs: 15,
             probe_workers: 4,
+            probe_batch_size: 16,
             tcp_prescreen_concurrency: 32,
             slot_dial_concurrency: 2,
         }
@@ -314,6 +316,7 @@ impl Settings {
         }
         self.openvpn.ready_timeout_secs = self.openvpn.ready_timeout_secs.clamp(8, 120);
         self.openvpn.probe_workers = self.openvpn.probe_workers.clamp(1, 16);
+        self.openvpn.probe_batch_size = self.openvpn.probe_batch_size.clamp(4, 32);
         self.openvpn.slot_dial_concurrency = self.openvpn.slot_dial_concurrency.clamp(1, 8);
         self.multi_exit
             .active_slots
@@ -419,6 +422,7 @@ impl Settings {
                 "ready_timeout_secs": self.openvpn.ready_timeout_secs,
                 "connect_timeout_secs": self.openvpn.connect_timeout_secs,
                 "probe_workers": self.openvpn.probe_workers,
+                "probe_batch_size": self.openvpn.probe_batch_size,
             },
         })
     }
@@ -601,6 +605,10 @@ api_urls = [
         s.normalize();
         assert_eq!(s.network.fetch_mode, "merge");
         assert_eq!(s.network.api_merge_window_secs, 3);
+        assert_eq!(Settings::default().openvpn.probe_batch_size, 16);
+        s.openvpn.probe_batch_size = 100;
+        s.normalize();
+        assert_eq!(s.openvpn.probe_batch_size, 32);
     }
 
     #[test]

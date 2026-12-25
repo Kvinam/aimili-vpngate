@@ -797,7 +797,7 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
         <div class="stat-val" id="ns-available" style="color:var(--green)">0</div>
         <div class="stat-sub">出口已验证可用</div>
       </div>
-      <div class="stat-card" title="此刻正在建立测试隧道并进行出口探测的节点数（不包含排队与未检测）">
+      <div class="stat-card" title="本批正在进入隧道探测的节点数（默认每批 16 个同时并发探测，整批测完再进下一批；未选中节点保持未检测，不积压排队）">
         <div class="stat-label">正在检查</div>
         <div class="stat-val" id="ns-testing" style="color:var(--color-corporate-blue)">0</div>
         <div class="stat-sub">正在隧道探测</div>
@@ -920,8 +920,8 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
           <select class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="net-mode"><option value="auto">auto（自动检测）</option><option value="ipv6_only">ipv6_only（强制 NAT64）</option><option value="dualstack">dualstack（原生双栈）</option></select>
         </div>
         <div class="field"><label>OpenVPN 握手超时（秒）</label><input class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="net-ready-timeout" type="number" min="8" max="120"></div>
-        <div class="field"><label>并发探测数（1–8）</label><input class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="net-probe-workers" type="number" min="1" max="8" step="1">
-          <div class="small-note" style="margin-top:4px;font-size:11px">保存后立即生效，无需重启服务（1核1G 建议 4–6）</div>
+        <div class="field"><label>每批探测数量（4–32，默认 16）</label><input class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="net-probe-workers" type="number" min="4" max="32" step="1">
+          <div class="small-note" style="margin-top:4px;font-size:11px">一批 N 个节点同时进隧道探测，整批测完再进下一批；保存后立即生效，无需重启服务</div>
         </div>
         <div class="field field-btn"><button class="btn primary rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="saveNetworkSettings()">保存网络参数</button></div>
       </div>
@@ -1285,7 +1285,7 @@ function renderNetwork(d) {
   const ov = (d.settings && d.settings.openvpn) || {};
   setValIfClean('net-mode', s.mode || 'auto');
   setValIfClean('net-ready-timeout', ov.ready_timeout_secs || 25);
-  setValIfClean('net-probe-workers', ov.probe_workers || 4);
+  setValIfClean('net-probe-workers', ov.probe_batch_size || 16);
   setValIfClean('net-api-urls', Array.isArray(s.api_urls) ? s.api_urls.join('\n') : '');
   setValIfClean('net-fetch-mode', s.fetch_mode || 'merge');
   setValIfClean('net-merge-window', s.api_merge_window_secs != null ? s.api_merge_window_secs : 10);
@@ -1999,13 +1999,13 @@ async function clearLogs() {
   else toast((r && r.error) || '清空失败', true);
 }
 async function saveNetworkSettings() {
-  const pw = Math.max(1, Math.min(8, Number($('net-probe-workers').value || 4)));
+  const batchSize = Math.max(4, Math.min(32, Number($('net-probe-workers').value || 16)));
   const r = await api('/api/update_settings', {
     network_mode: $('net-mode').value,
     ready_timeout_secs: Number($('net-ready-timeout').value || 25),
-    probe_workers: pw,
+    probe_batch_size: batchSize,
   });
-  if (r.ok) { clearDirty(['net-mode', 'net-ready-timeout', 'net-probe-workers']); toast('网络参数已保存（并发探测数已即时生效）'); }
+  if (r.ok) { clearDirty(['net-mode', 'net-ready-timeout', 'net-probe-workers']); toast('网络参数已保存（每批探测数量已即时生效）'); }
   else toast(r.error || '保存失败', true);
   refreshSummary();
 }

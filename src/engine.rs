@@ -67,8 +67,6 @@ pub struct Engine {
     pub slot_bad_nodes: Mutex<HashMap<String, f64>>,
     pub supervise_busy: AtomicBool,
     pub probe_busy: AtomicBool,
-    pub probe_sem: Arc<tokio::sync::Semaphore>,
-    pub probe_sem_target: Mutex<usize>,
     pub feed_busy: AtomicBool,
     pub official_backfill_busy: AtomicBool,
     pub used_test_tuns: Arc<Mutex<HashSet<u32>>>,
@@ -264,6 +262,7 @@ impl Engine {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
         for n in nodes.iter_mut() {
+            n.country = crate::country::translate_country(&n.country);
             if n.config_text.is_empty() {
                 let p = if n.config_file.is_empty() {
                     paths.configs_dir().join(format!("{}.ovpn", n.id))
@@ -296,7 +295,6 @@ impl Engine {
         main_init.status = "disconnected".to_string();
 
         let cli_token = ensure_cli_token_file(&paths.data_dir);
-        let init_probe_workers = settings.openvpn.probe_workers.clamp(1, 16);
         let engine = Arc::new(Self {
             cli_token,
             me: std::sync::OnceLock::new(),
@@ -323,8 +321,6 @@ impl Engine {
             slot_bad_nodes: Mutex::new(HashMap::new()),
             supervise_busy: AtomicBool::new(false),
             probe_busy: AtomicBool::new(false),
-            probe_sem: Arc::new(tokio::sync::Semaphore::new(init_probe_workers)),
-            probe_sem_target: Mutex::new(init_probe_workers),
             feed_busy: AtomicBool::new(false),
             official_backfill_busy: AtomicBool::new(false),
             used_test_tuns: Arc::new(Mutex::new(HashSet::new())),
@@ -571,7 +567,7 @@ impl Engine {
                         if n == 0 {
                             3
                         } else {
-                            4
+                            2
                         }
                     } else {
                         60
@@ -751,7 +747,9 @@ impl Engine {
         if keep_existing_unlisted {
             for (id, old) in &prev_map {
                 if !seen.contains(id) {
-                    merged.push(old.clone());
+                    let mut kept = old.clone();
+                    kept.country = crate::country::translate_country(&kept.country);
+                    merged.push(kept);
                 }
             }
         }
@@ -1193,7 +1191,7 @@ impl Engine {
             flag: &self.probe_busy,
         };
         let s = self.get_settings().await;
-        let batch = (s.openvpn.probe_workers * 3).clamp(6, 24);
+        let batch = s.openvpn.probe_batch_size.clamp(4, 32);
         self.probe_nodes_internal(Vec::new(), batch, false).await
     }
 
@@ -1215,9 +1213,43 @@ impl Engine {
     }
 
     pub async fn probe_nodes_public(&self, ids: Vec<String>, limit: usize) -> Result<usize> {
-        let n = self.probe_nodes_internal(ids, limit, true).await?;
+        let wave_size = self
+            .get_settings()
+            .await
+            .openvpn
+            .probe_batch_size
+            .clamp(4, 32);
+        let max_total = limit.max(1);
+        let mut done_count = 0usize;
+        if !ids.is_empty() {
+            let mut seen = HashSet::new();
+            let unique_ids: Vec<String> = ids
+                .into_iter()
+                .filter(|id| !id.trim().is_empty() && seen.insert(id.clone()))
+                .take(max_total)
+                .collect();
+            for chunk in unique_ids.chunks(wave_size) {
+                if chunk.is_empty() {
+                    continue;
+                }
+                let len = chunk.len();
+                let n = self.probe_nodes_internal(chunk.to_vec(), len, true).await?;
+                done_count += n;
+            }
+        } else {
+            let mut remaining = max_total;
+            while remaining > 0 {
+                let take = remaining.min(wave_size);
+                let n = self.probe_nodes_internal(Vec::new(), take, false).await?;
+                if n == 0 {
+                    break;
+                }
+                done_count += n;
+                remaining = remaining.saturating_sub(n);
+            }
+        }
         self.persist_nodes().await;
-        Ok(n)
+        Ok(done_count)
     }
 
     pub async fn measure_tcp_rtt_batch(&self, ids: Vec<String>) -> Vec<serde_json::Value> {
@@ -1315,9 +1347,11 @@ impl Engine {
                 .map(|n| self.node_priority_score(n, &s, &specs))
                 .collect()
         };
+        // Select one wave and immediately mark it "testing" under the same lock:
+        // unselected nodes stay "not_checked" instead of lingering in a fake "queued" backlog.
         let to_probe: Vec<Node> = {
             let mut nodes = self.nodes.write().await;
-            select_probe_batch(
+            let selected = select_probe_batch(
                 nodes.as_mut_slice(),
                 &scores,
                 &id_set,
@@ -1325,7 +1359,15 @@ impl Engine {
                 explicit,
                 batch_limit,
                 now,
-            )
+            );
+            let sel_ids: HashSet<&str> = selected.iter().map(|n| n.id.as_str()).collect();
+            for n in nodes.iter_mut() {
+                if sel_ids.contains(n.id.as_str()) {
+                    n.probe_status = "testing".to_string();
+                    n.probe_message = "正在检测中…".to_string();
+                }
+            }
+            selected
         };
         let count = to_probe.len();
         if count == 0 {
@@ -1349,24 +1391,13 @@ impl Engine {
             used_test_tuns: self.used_test_tuns.clone(),
             default_tunnel_dns: Arc::new(Mutex::new(default_dns)),
         };
-        let sem = self.probe_sem.clone();
         let nodes_arc = self.nodes.clone();
         let mut set = JoinSet::new();
         for n in to_probe {
             let ctx_c = probe_ctx.clone();
-            let sem_c = sem.clone();
             let nodes_c = nodes_arc.clone();
             set.spawn(async move {
-                let Ok(_permit) = sem_c.acquire_owned().await else {
-                    return;
-                };
-                {
-                    let mut list = nodes_c.write().await;
-                    if let Some(dst) = list.iter_mut().find(|x| x.id == n.id) {
-                        dst.probe_status = "testing".to_string();
-                        dst.probe_message = "正在检测中…".to_string();
-                    }
-                }
+                // All nodes in this wave start probing concurrently (16 at a time by default).
                 let result = probe_single_node(&ctx_c, n).await;
                 let mut list = nodes_c.write().await;
                 if let Some(dst) = list.iter_mut().find(|x| x.id == result.id) {
@@ -3201,27 +3232,6 @@ impl Engine {
         Ok(())
     }
 
-    fn sync_probe_workers(&self, desired_raw: usize) {
-        let desired = desired_raw.clamp(1, 16);
-        let mut cur = self.probe_sem_target.lock().unwrap();
-        let last = *cur;
-        if desired == last {
-            return;
-        }
-        if desired > last {
-            self.probe_sem.add_permits(desired - last);
-        } else {
-            let dec = (last - desired) as u32;
-            let sem = self.probe_sem.clone();
-            tokio::spawn(async move {
-                if let Ok(p) = sem.acquire_many(dec).await {
-                    std::mem::forget(p);
-                }
-            });
-        }
-        *cur = desired;
-    }
-
     pub async fn update_general_settings(&self, payload: &Value) -> Result<Value> {
         let before = self.get_settings().await;
         let parsed_api_urls: Option<Vec<String>> = if let Some(v) = payload.get("api_urls") {
@@ -3301,7 +3311,9 @@ impl Engine {
             if let Some(t) = payload.get("ready_timeout_secs").and_then(|v| v.as_u64()) {
                 s.openvpn.ready_timeout_secs = t.clamp(8, 120);
             }
-            if let Some(w) = payload.get("probe_workers").and_then(|v| v.as_u64()) {
+            if let Some(w) = payload.get("probe_batch_size").and_then(|v| v.as_u64()) {
+                s.openvpn.probe_batch_size = (w as usize).clamp(4, 32);
+            } else if let Some(w) = payload.get("probe_workers").and_then(|v| v.as_u64()) {
                 s.openvpn.probe_workers = (w as usize).clamp(1, 8);
             }
             if let Some(t) = payload
@@ -3342,7 +3354,6 @@ impl Engine {
         })
         .await?;
         let after = self.get_settings().await;
-        self.sync_probe_workers(after.openvpn.probe_workers);
         if before.proxy.main_port != after.proxy.main_port
             || before.proxy.main_host != after.proxy.main_host
         {
