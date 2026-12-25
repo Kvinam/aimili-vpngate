@@ -78,6 +78,7 @@ pub struct Engine {
 
 const PROBE_AVAILABLE_TTL_SECS: f64 = 1200.0;
 const PROBE_FAILED_RETRY_SECS: f64 = 600.0;
+const PROBE_WAVE_TIMEOUT_SECS: u64 = 35;
 
 /// Pure batch selection for node probes. Explicit id lists are selected in a single priority pass;
 /// background batches prioritize hosting quota first. Selected nodes are marked "queued" in-place.
@@ -1010,7 +1011,7 @@ impl Engine {
             }
             let mirror_merged = crate::feed::merge_source_nodes(&m_lists, max_rows);
             let total = self
-                .apply_fetched_nodes(mirror_merged, false, max_rows)
+                .apply_fetched_nodes(mirror_merged, true, max_rows)
                 .await?;
             let now = now_ts();
             let fallback_source = format!("{mirror_label}（官方源响应慢，先兜底）");
@@ -1405,6 +1406,7 @@ impl Engine {
             }
             selected
         };
+        let wave_ids: Vec<String> = to_probe.iter().map(|n| n.id.clone()).collect();
         let count = to_probe.len();
         if count == 0 {
             return Ok(0);
@@ -1448,7 +1450,33 @@ impl Engine {
                 }
             });
         }
-        while set.join_next().await.is_some() {}
+        let finished_all =
+            tokio::time::timeout(Duration::from_secs(PROBE_WAVE_TIMEOUT_SECS), async {
+                while set.join_next().await.is_some() {}
+            })
+            .await
+            .is_ok();
+        if !finished_all {
+            set.abort_all();
+            let now_end = now_ts();
+            let mut list = self.nodes.write().await;
+            for wid in &wave_ids {
+                if let Some(dst) = list.iter_mut().find(|x| &x.id == wid) {
+                    if dst.probe_status == "testing" {
+                        dst.probe_status = "unavailable".to_string();
+                        dst.probe_message =
+                            format!("本批 {PROBE_WAVE_TIMEOUT_SECS}s 内未完成探测，冷却后再试");
+                        dst.probed_at = now_end;
+                    }
+                }
+            }
+            drop(list);
+            self.log(
+                "INFO",
+                "Nodes",
+                &format!("本批探测超过 {PROBE_WAVE_TIMEOUT_SECS}s，已完成节点已记录结果，未完成的慢节点进入冷却"),
+            );
+        }
         self.persist_nodes().await;
         Ok(count)
     }
