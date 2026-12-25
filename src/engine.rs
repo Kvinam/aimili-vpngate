@@ -92,7 +92,24 @@ fn select_probe_batch(
     now: f64,
 ) -> Vec<Node> {
     let mut order: Vec<usize> = (0..nodes.len()).collect();
-    order.sort_by(|a, b| scores[*b].cmp(&scores[*a]));
+    order.sort_by(|a, b| {
+        // Never-tested nodes (not_checked) always go ahead of periodic re-verification (cooldown-due tested nodes).
+        // Prevents newly merged official nodes (initially unclassified with lower filter priority score) from
+        // being starved forever behind already-classified available/unavailable re-checks.
+        let rank_a = if !explicit && nodes[*a].probe_status == "not_checked" {
+            1u8
+        } else {
+            0u8
+        };
+        let rank_b = if !explicit && nodes[*b].probe_status == "not_checked" {
+            1u8
+        } else {
+            0u8
+        };
+        rank_b
+            .cmp(&rank_a)
+            .then_with(|| scores[*b].cmp(&scores[*a]))
+    });
     let avail_hosting_cnt = nodes
         .iter()
         .filter(|n| n.probe_status == "available" && (n.ip_type == "hosting"))
@@ -3658,6 +3675,39 @@ mod probe_batch_tests {
         // Already queued nodes must not be re-queued.
         let second = select_probe_batch(&mut nodes, &scores, &ids, &busy, true, 20, 1000.0);
         assert!(second.is_empty());
+    }
+
+    #[test]
+    fn untested_nodes_are_never_starved_by_recooldown_rechecks() {
+        // 4 untested nodes with tiny priority scores vs 30 high-score cooldown-expired re-check nodes.
+        let mut nodes = Vec::new();
+        let mut scores = Vec::new();
+        for i in 0..30 {
+            let st = if i % 2 == 0 {
+                "available"
+            } else {
+                "unavailable"
+            };
+            let n = sample_node(&format!("recheck_{i}"), 10_000_000 - i as i64, st);
+            nodes.push(n);
+            scores.push(10_000_000 - i as i64);
+        }
+        for i in 0..4 {
+            nodes.push(sample_node(&format!("untested_{i}"), 1, "not_checked"));
+            scores.push(1);
+        }
+        let ids = HashSet::new();
+        let busy = HashSet::new();
+        // now = 1_000_000 makes available (TTL 1200s) and unavailable (600s) cooldown-expired (probed_at = 0).
+        let wave1 = select_probe_batch(&mut nodes, &scores, &ids, &busy, false, 4, 1_000_000.0);
+        assert_eq!(wave1.len(), 4);
+        assert!(
+            wave1
+                .iter()
+                .all(|n| n.probe_message == "排队等待检测…" && n.id.starts_with("untested_")),
+            "all untested nodes must be selected before any cooldown re-check: {:?}",
+            wave1.iter().map(|n| &n.id).collect::<Vec<_>>()
+        );
     }
 
     #[test]
