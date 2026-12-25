@@ -223,7 +223,7 @@ impl Default for NetworkSettings {
                 "https://openmili.github.io/aimili-vpngate/vpngate.csv".to_string(),
             ],
             fetch_mode: "merge".to_string(),
-            api_merge_window_secs: 15,
+            api_merge_window_secs: 20,
             api_fetch_timeout_secs: 25,
             max_scan_rows: 300,
             fetch_interval_secs: 1260,
@@ -576,7 +576,7 @@ api_urls = [
 "#;
         let mut s: Settings = toml::from_str(old_toml).unwrap();
         assert_eq!(s.network.fetch_mode, "merge");
-        assert_eq!(s.network.api_merge_window_secs, 15);
+        assert_eq!(s.network.api_merge_window_secs, 20);
         s.normalize();
         assert_eq!(s.network.api_urls.len(), 2);
         assert!(s

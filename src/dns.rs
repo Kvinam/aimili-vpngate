@@ -778,6 +778,14 @@ struct Nat64Resolver {
     net: OuterNetwork,
 }
 
+fn cap_nat64_resolver_addrs(addrs: Vec<SocketAddr>, max: usize) -> Vec<SocketAddr> {
+    addrs
+        .into_iter()
+        .take(max)
+        .map(|a| SocketAddr::new(a.ip(), 0))
+        .collect()
+}
+
 impl Resolve for Nat64Resolver {
     fn resolve(&self, name: Name) -> Resolving {
         let net = self.net.clone();
@@ -785,10 +793,10 @@ impl Resolve for Nat64Resolver {
             let host = name.as_str().to_string();
             match net.outer_socket_addrs(&host, 0).await {
                 Ok(addrs) => {
-                    let mapped: Vec<SocketAddr> = addrs
-                        .into_iter()
-                        .map(|a| SocketAddr::new(a.ip(), 0))
-                        .collect();
+                    // hyper-util divides connect_timeout by address count; outer_socket_addrs can return
+                    // 30-40 IPv6 addresses across many DNS64 prefixes, shrinking per-address timeout to ~200ms.
+                    // Cap to the first 8 (from fastest answering DNS64) so each address keeps a usable timeout.
+                    let mapped: Vec<SocketAddr> = cap_nat64_resolver_addrs(addrs, 8);
                     if mapped.is_empty() {
                         Err(Box::new(std::io::Error::other(format!(
                             "empty resolution for {host}"
@@ -1167,6 +1175,21 @@ mod tests {
 
 #[cfg(test)]
 mod dns_race_tests {
+    #[test]
+    fn nat64_resolver_addr_cap_keeps_bounded_count_and_zero_port() {
+        let addrs: Vec<std::net::SocketAddr> = (1..=40u16)
+            .map(|i| {
+                std::net::SocketAddr::new(
+                    std::net::IpAddr::V6(format!("2001:db8::{i}").parse().unwrap()),
+                    443,
+                )
+            })
+            .collect();
+        let capped = super::cap_nat64_resolver_addrs(addrs, 8);
+        assert_eq!(capped.len(), 8);
+        assert!(capped.iter().all(|a| a.port() == 0));
+    }
+
     use super::build_tunnel_dns_race_list;
     use std::net::Ipv4Addr;
 

@@ -409,6 +409,20 @@ impl NodeFeed {
             .map(|(_, _, _, nodes)| nodes)
             .collect();
         let merged = merge_source_nodes(&lists, self.max_scan_rows);
+        if !errors.is_empty() {
+            tracing::info!(
+                source = "Nodes",
+                "部分节点源未参与本次合并（仍保留其他成功源结果）: {}",
+                errors.join(" | ")
+            );
+        }
+        tracing::info!(
+            source = "Nodes",
+            "节点源合并完成：{} 个源贡献节点，合并去重后 {} 个（上限 {}）",
+            lists.len(),
+            merged.len(),
+            self.max_scan_rows
+        );
         Ok((source_label, snapshot_csv, merged))
     }
 }

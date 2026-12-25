@@ -417,7 +417,7 @@ impl Engine {
 fn build_feed(settings: &Settings, paths: &Paths, outer: &OuterNetwork) -> Result<NodeFeed> {
     let http = outer.reqwest_client(
         settings.network.api_fetch_timeout_secs,
-        8,
+        10,
         &settings.network.upstream_http_proxy,
     )?;
     let mut feed = NodeFeed::new(

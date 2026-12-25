@@ -70,7 +70,7 @@ sudo ./install.sh --binary ./aimili --noninteractive
 
 - **默认网络源**：VPNGate 官方实时 CSV（`https://www.vpngate.net/api/iphone/`，`url[0]`）与 OpenMili Pages 镜像（`https://openmili.github.io/aimili-vpngate/vpngate.csv`，`url[1]`）。
 - **多源合并模式（默认 `fetch_mode = "merge"`）**：并发拉取所有 HTTP(S) 源，合并各源有效节点并按节点 ID（`国家_IP_端口_协议`）去重取并集；重复节点优先保留 URL 列表靠前（官方源）的元数据，离线缓存快照保存最高优先级成功源的原始 CSV。默认 `max_scan_rows = 300`（`0` 表示不限，上限 5000），合并后超过上限时按各源轮换（round-robin）公平取样，避免单一源挤满配额。
-- **合并等待窗口 `api_merge_window_secs`（默认 15 秒，范围 3–60）**：所有源全部完成时立即返回（不空等窗口）；若最快源先成功，最多再等该窗口等其他源完成，超时后取消未完成的慢源并返回已收集到的并集。若窗口结束时**还没有任何源成功**，会继续等待直到单请求超时（`api_fetch_timeout_secs`，默认 25 秒），尽量拿到慢速官方源，而不是过早回退旧缓存。
+- **合并等待窗口 `api_merge_window_secs`（默认 20 秒，范围 3–60）**：所有源全部完成时立即返回（不空等窗口）；若最快源先成功，最多再等该窗口等其他源完成，超时后取消未完成的慢源并返回已收集到的并集。若窗口结束时**还没有任何源成功**，会继续等待直到单请求超时（`api_fetch_timeout_secs`，默认 25 秒），尽量拿到慢速官方源，而不是过早回退旧缓存。
 - **兼容并发竞速模式（`fetch_mode = "race"`）**：保留旧的“谁先成功用谁、立即取消其余源”行为。
 - **离线兜底顺序**：所有网络源失败时，依次回退本地缓存快照 `/var/lib/aimili/vpn_cache.csv`（`local_cache_snapshot`）和程序内置打包的 `mirror/vpngate.csv`（`bundled_mirror`）。
 - **过期源自动清理与配置入口**：上游 OpenMili 自 2026-11-27 起只更新 Pages 不再更新 `main` 分支的 `mirror/vpngate.csv`，配置规范化会在仍有其他源时自动剔除该陈旧 Raw 地址，并对 `api_urls` 去空白、去重。面板右上角「网络与账号 → 节点来源与拉取」可直接编辑源 URL、拉取模式、合并窗口和池子上限，**保存即时生效（无需重启服务）并自动触发一次后台节点拉取**；日志/提示中的来源会显示每个源各自解析出的节点数（如 `多源合并[url[0](98)+url[1](99)]`）。
