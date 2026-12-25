@@ -67,6 +67,7 @@ pub struct Engine {
     pub slot_bad_nodes: Mutex<HashMap<String, f64>>,
     pub supervise_busy: AtomicBool,
     pub probe_busy: AtomicBool,
+    pub probe_wakeup: Arc<tokio::sync::Notify>,
     pub feed_busy: AtomicBool,
     pub official_backfill_busy: AtomicBool,
     pub used_test_tuns: Arc<Mutex<HashSet<u32>>>,
@@ -321,6 +322,7 @@ impl Engine {
             slot_bad_nodes: Mutex::new(HashMap::new()),
             supervise_busy: AtomicBool::new(false),
             probe_busy: AtomicBool::new(false),
+            probe_wakeup: Arc::new(tokio::sync::Notify::new()),
             feed_busy: AtomicBool::new(false),
             official_backfill_busy: AtomicBool::new(false),
             used_test_tuns: Arc::new(Mutex::new(HashSet::new())),
@@ -585,7 +587,8 @@ impl Engine {
                     };
                     tokio::select! {
                         _ = sd.changed() => break,
-                        _ = tokio::time::sleep(Duration::from_secs(sleep_secs)) => {}
+                        _ = tokio::time::sleep(Duration::from_secs(sleep_secs)) => {},
+                        _ = eng.probe_wakeup.notified() => {}
                     }
                 }
             });
@@ -777,6 +780,8 @@ impl Engine {
         *guard = merged;
         drop(guard);
         self.persist_nodes().await;
+        // Wake background probe loop immediately (e.g. official nodes merged by backfill while loop sleeps 60s).
+        self.probe_wakeup.notify_one();
         Ok(total)
     }
 
