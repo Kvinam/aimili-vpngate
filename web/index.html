@@ -853,6 +853,8 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
       <div class="toolbar">
         <button class="btn sm primary rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" title="只测量本机到节点端口的真实 TCP 连接耗时，秒级完成，不启动 OpenVPN" onclick="testTcpVisiblePage(this)">快速测本页 TCP 延迟</button>
         <button class="btn sm rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" title="启动隔离隧道完整测试 OpenVPN 握手与出口转发，耗时较长" onclick="testVisiblePage()">检测本页节点</button>
+        <label style="margin:0;color:var(--muted)" for="n-sort">排序</label>
+        <select class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="n-sort" style="width:auto;min-width:104px" title="按隧道实测延迟或 TCP 握手延迟从低到高排序，未测/不通排在后面" onchange="pageNum=1;renderNodeTable()"><option value="default">默认排序</option><option value="tunnel">隧道延迟 ↑</option><option value="tcp">TCP 延迟 ↑</option></select>
         <label style="margin:0;color:var(--muted)">每页</label>
         <select class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="n-pagesize" style="width:76px" onchange="pageNum=1;renderNodeTable()"><option>20</option><option selected>50</option><option>100</option></select>
       </div>
@@ -861,7 +863,7 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
     <div class="table-wrap">
       <table>
         <thead><tr>
-          <th>国家</th><th>IP / 端口</th><th>协议</th><th>IP 类型</th><th>ISP / 位置</th><th title="TCP：你服务器实测握手延迟；隧道：通过 OpenVPN 隧道访问出口的实测耗时；CSV参考：VPNGate 自报参考值">延迟 / 实测</th><th>状态</th><th>操作</th>
+          <th>国家</th><th>IP / 端口</th><th>协议</th><th>IP 类型</th><th>ISP / 位置</th><th id="th-lat-sort" title="点击切换延迟排序（默认 → 隧道延迟 ↑ → TCP 延迟 ↑）；TCP 为本机握手延迟，隧道为 OpenVPN 隧道出口实测" style="cursor:pointer" onclick="cycleLatencySort()">延迟 / 实测 <span id="lat-sort-arrow">⇅</span></th><th>状态</th><th>操作</th>
         </tr></thead>
         <tbody id="nodes-tbody"><tr><td colspan="8" class="sub">加载中…</td></tr></tbody>
       </table>
@@ -1684,8 +1686,46 @@ function latencyCellHtml(n) {
   }
   return '<div class="lat-grid"><span class="lat-k">' + k1 + '</span>' + v1 + '<span class="lat-k">' + k2 + '</span>' + v2 + '</div>';
 }
+function sortNodesForDisplay(list) {
+  const sel = $('n-sort');
+  const mode = sel ? sel.value : 'default';
+  if (mode !== 'tunnel' && mode !== 'tcp') return list;
+  return list
+    .map((n, i) => ({ n, i, rank: 0, v: 0 }))
+    .map(item => {
+      if (mode === 'tunnel') {
+        const ok = item.n.probe_status === 'available' && Number(item.n.latency_ms) > 0;
+        return { n: item.n, i: item.i, rank: ok ? 0 : 1, v: ok ? Number(item.n.latency_ms) : 0 };
+      }
+      const st = item.n.tcp_rtt_status;
+      if (st === 'ok' && Number(item.n.tcp_rtt_ms) > 0) return { n: item.n, i: item.i, rank: 0, v: Number(item.n.tcp_rtt_ms) };
+      if (st === 'fail') return { n: item.n, i: item.i, rank: 2, v: 0 };
+      return { n: item.n, i: item.i, rank: 1, v: 0 };
+    })
+    .sort((a, b) => (a.rank - b.rank) || (a.rank === 0 ? (a.v - b.v) : 0) || (a.i - b.i))
+    .map(x => x.n);
+}
+function updateLatencySortHeader() {
+  const sel = $('n-sort');
+  const mode = sel ? sel.value : 'default';
+  const arrow = $('lat-sort-arrow');
+  if (!arrow) return;
+  if (mode === 'tunnel') { arrow.textContent = '隧道↑'; arrow.style.color = 'var(--color-corporate-blue)'; }
+  else if (mode === 'tcp') { arrow.textContent = 'TCP↑'; arrow.style.color = 'var(--color-corporate-blue)'; }
+  else { arrow.textContent = '⇅'; arrow.style.color = ''; }
+}
+function cycleLatencySort() {
+  const sel = $('n-sort');
+  if (!sel) return;
+  const order = ['default', 'tunnel', 'tcp'];
+  const next = order[(order.indexOf(sel.value) + 1) % order.length];
+  sel.value = next;
+  pageNum = 1;
+  renderNodeTable();
+}
 function renderNodeTable() {
-  const all = filteredNodes();
+  updateLatencySortHeader();
+  const all = sortNodesForDisplay(filteredNodes());
   const size = Number($('n-pagesize').value || 50);
   pageNum = Math.max(1, Math.min(pageNum, Math.max(1, Math.ceil(all.length / size))));
   const pages = Math.max(1, Math.ceil(all.length / size));
@@ -1740,6 +1780,7 @@ function assignSelected(nodeId) {
 function changePage(d) { pageNum += d; renderNodeTable(); }
 function resetNodeFilters() {
   $('n-q').value = ''; $('n-country').value = ''; $('n-iptype').value = ''; $('n-proto').value = ''; $('n-avail').checked = false;
+  if ($('n-sort')) { $('n-sort').value = 'default'; state.dirty.delete('n-sort'); }
   pageNum = 1; renderNodeTable();
 }
 async function testNode(id) {
