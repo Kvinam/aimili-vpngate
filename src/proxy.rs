@@ -319,7 +319,8 @@ async fn handle_client(
     };
     if let Err(e) = res {
         if scope.starts_with("probe:") {
-            tracing::info!(target_scope = %scope, client = %client_peer, "候选节点探测会话未通过: {:#}", e);
+            // Per-endpoint failures inside throwaway probes are expected on free relays; keep them out of INFO logs.
+            tracing::debug!(target_scope = %scope, client = %client_peer, "候选节点探测会话未通过: {:#}", e);
         } else {
             tracing::warn!(target_scope = %scope, client = %client_peer, "代理会话失败: {:#}", e);
         }

@@ -1,5 +1,5 @@
 use crate::config::Paths;
-use crate::dns::OuterNetwork;
+use crate::dns::{OuterNetwork, TunnelResolver};
 use crate::health::check_egress_via_socks;
 use crate::models::Node;
 use crate::openvpn::{
@@ -136,10 +136,14 @@ pub struct ProbeTempGuard {
     pub dir: PathBuf,
     pub used: Arc<Mutex<HashSet<u32>>>,
     pub routing: Arc<RoutingManager>,
+    pub resolver: TunnelResolver,
 }
 
 impl Drop for ProbeTempGuard {
     fn drop(&mut self) {
+        // Probe tun names (tun50..tun89) are recycled across different nodes: never let cached
+        // negative/positive DNS results from a previous occupant leak into the next probe.
+        self.resolver.purge_device(&self.device);
         self.used.lock().unwrap().remove(&self.tun_slot);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -205,7 +209,9 @@ pub async fn probe_single_node(ctx: &ProbeContext, mut node: Node) -> Node {
         dir: dir.clone(),
         used: ctx.used_test_tuns.clone(),
         routing: ctx.routing.clone(),
+        resolver: ctx.proxy_shared.resolver.clone(),
     };
+    guard.resolver.purge_device(&tun);
     let key = format!("probe:{}", guard.tun_slot);
 
     let res = run_openvpn_egress_probe(

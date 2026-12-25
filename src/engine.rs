@@ -76,6 +76,9 @@ pub struct Engine {
     pub logs: crate::logging::SharedLogBuffer,
 }
 
+const PROBE_AVAILABLE_TTL_SECS: f64 = 1200.0;
+const PROBE_FAILED_RETRY_SECS: f64 = 600.0;
+
 /// Pure batch selection for node probes. Explicit id lists are selected in a single priority pass;
 /// background batches prioritize hosting quota first. Selected nodes are marked "queued" in-place.
 #[allow(clippy::too_many_arguments)]
@@ -126,8 +129,13 @@ fn select_probe_batch(
             {
                 continue;
             }
-            if !explicit && n.probe_status == "available" && now - n.probed_at < 1200.0 {
-                continue;
+            if !explicit {
+                let age = now - n.probed_at;
+                if (n.probe_status == "available" && age < PROBE_AVAILABLE_TTL_SECS)
+                    || (n.probe_status == "unavailable" && age < PROBE_FAILED_RETRY_SECS)
+                {
+                    continue;
+                }
             }
             let is_host = n.ip_type == "hosting";
             n.probe_status = "queued".to_string();
@@ -224,7 +232,10 @@ impl Engine {
             }
             if n.config_text.is_empty()
                 || matches!(n.probe_status.as_str(), "testing" | "queued")
-                || (n.probe_status == "available" && now_ts() - n.probed_at >= 300.0)
+                || (n.probe_status == "available"
+                    && now_ts() - n.probed_at >= PROBE_AVAILABLE_TTL_SECS)
+                || (n.probe_status == "unavailable"
+                    && now_ts() - n.probed_at >= PROBE_FAILED_RETRY_SECS)
             {
                 n.probe_status = "not_checked".to_string();
                 if matches!(n.probe_message.as_str(), "正在检测中…" | "排队等待检测…")
@@ -648,7 +659,7 @@ impl Engine {
             n.config_file = cfg_path.to_string_lossy().to_string();
             if let Some(old) = prev_map.get(&n.id) {
                 merge_enrichment_only(&mut n, old);
-                if now - old.probed_at < 300.0 {
+                if matches!(old.probe_status.as_str(), "available" | "unavailable") {
                     n.probe_status = old.probe_status.clone();
                     n.probe_message = old.probe_message.clone();
                     n.probed_at = old.probed_at;
@@ -770,10 +781,12 @@ impl Engine {
         }
         let now = now_ts();
         let nodes = self.nodes.read().await;
-        nodes.iter().any(|n| {
-            n.probe_status == "not_checked"
-                || (!matches!(n.probe_status.as_str(), "testing" | "queued")
-                    && now - n.probed_at > 1200.0)
+        nodes.iter().any(|n| match n.probe_status.as_str() {
+            "not_checked" => true,
+            "testing" | "queued" => false,
+            "available" => now - n.probed_at >= PROBE_AVAILABLE_TTL_SECS,
+            "unavailable" => now - n.probed_at >= PROBE_FAILED_RETRY_SECS,
+            _ => now - n.probed_at >= PROBE_FAILED_RETRY_SECS,
         })
     }
 
@@ -2935,5 +2948,73 @@ mod probe_batch_tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].id, "b");
         assert_eq!(got[1].id, "c");
+    }
+}
+
+#[cfg(test)]
+mod probe_cooldown_tests {
+    use super::*;
+
+    fn mk_node(id: &str, score: i64, status: &str, age_secs: f64, now: f64) -> Node {
+        Node {
+            id: id.to_string(),
+            country: "日本".to_string(),
+            country_short: "JP".to_string(),
+            host_name: String::new(),
+            ip: "203.0.113.1".to_string(),
+            score,
+            ping: 10,
+            speed: 0,
+            sessions: 0,
+            owner: String::new(),
+            asn: String::new(),
+            as_name: String::new(),
+            location: String::new(),
+            ip_type: "residential".to_string(),
+            quality: String::new(),
+            is_proxy: false,
+            is_hosting: false,
+            is_mobile: false,
+            geo_country_short: String::new(),
+            ip_type_reason: String::new(),
+            latency_ms: 0,
+            tcp_rtt_ms: 0,
+            tcp_rtt_status: String::new(),
+            tcp_rtt_at: 0.0,
+            probe_exit_ip: String::new(),
+            proto: "tcp".to_string(),
+            remote_host: "203.0.113.1".to_string(),
+            remote_port: 443,
+            config_file: String::new(),
+            config_text: String::new(),
+            fetched_at: 0.0,
+            probe_status: status.to_string(),
+            probe_message: String::new(),
+            probed_at: now - age_secs,
+        }
+    }
+
+    #[test]
+    fn background_respects_failed_cooldown_and_available_ttl_but_explicit_bypasses() {
+        let now = 10_000.0;
+        let mut nodes = vec![
+            mk_node("fresh_ok", 100, "available", 60.0, now),
+            mk_node("recent_fail", 90, "unavailable", 120.0, now),
+            mk_node("stale_fail", 80, "unavailable", 700.0, now),
+            mk_node("never", 10, "not_checked", 0.0, now),
+        ];
+        let scores: Vec<i64> = nodes.iter().map(|n| n.score).collect();
+        let ids = HashSet::new();
+        let busy = HashSet::new();
+        let bg = select_probe_batch(&mut nodes, &scores, &ids, &busy, false, 10, now);
+        let mut ids_bg: Vec<&str> = bg.iter().map(|n| n.id.as_str()).collect();
+        ids_bg.sort();
+        assert_eq!(ids_bg, vec!["never", "stale_fail"]);
+
+        let explicit_ids: HashSet<String> = ["fresh_ok".to_string(), "recent_fail".to_string()]
+            .into_iter()
+            .collect();
+        let ex = select_probe_batch(&mut nodes, &scores, &explicit_ids, &busy, true, 10, now);
+        assert_eq!(ex.len(), 2);
     }
 }

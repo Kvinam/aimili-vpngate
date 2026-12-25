@@ -815,6 +815,51 @@ struct DnsCacheEntry {
 
 type DnsCacheMap = HashMap<(String, String), DnsCacheEntry>;
 
+/// Build a deduplicated tunnel DNS race list interleaving pushed servers with public fallback resolvers.
+/// Prevents many broken pushed DNS entries from crowding public fallbacks out of the queried subset.
+/// Loopback (127.x) and unspecified (0.0.0.0) pushed entries are skipped since inside a tunnel they point to self.
+pub fn build_tunnel_dns_race_list(servers: &[Ipv4Addr]) -> Vec<Ipv4Addr> {
+    let public: Vec<Ipv4Addr> = [
+        "8.8.8.8",
+        "1.1.1.1",
+        "9.9.9.9",
+        "8.8.4.4",
+        "1.0.0.1",
+        "149.112.112.112",
+    ]
+    .iter()
+    .map(|s| s.parse::<Ipv4Addr>().unwrap())
+    .collect();
+    let mut pushed: Vec<Ipv4Addr> = Vec::new();
+    for s in servers.iter().copied() {
+        if s.is_loopback() || s.is_unspecified() || pushed.contains(&s) {
+            continue;
+        }
+        pushed.push(s);
+    }
+    let mut out: Vec<Ipv4Addr> = Vec::new();
+    let push_unique = |out: &mut Vec<Ipv4Addr>, v: Ipv4Addr| {
+        if !out.contains(&v) {
+            out.push(v);
+        }
+    };
+    for i in 0..3 {
+        if let Some(&p) = pushed.get(i) {
+            push_unique(&mut out, p);
+        }
+        if let Some(&pub_ip) = public.get(i) {
+            push_unique(&mut out, pub_ip);
+        }
+    }
+    for p in pushed.iter().skip(3).copied() {
+        push_unique(&mut out, p);
+    }
+    for p in public.iter().skip(3).copied() {
+        push_unique(&mut out, p);
+    }
+    out
+}
+
 #[derive(Clone, Default)]
 pub struct TunnelResolver {
     /// cache key -> (ips, expiry instant)
@@ -922,21 +967,12 @@ impl TunnelResolver {
         mark: u32,
         servers: &[Ipv4Addr],
     ) -> std::result::Result<(Vec<Ipv4Addr>, u32), String> {
-        let mut list: Vec<Ipv4Addr> = Vec::new();
-        for s in servers.iter().copied().chain(
-            ["8.8.8.8", "1.1.1.1", "9.9.9.9", "8.8.4.4"]
-                .iter()
-                .map(|s| s.parse::<Ipv4Addr>().unwrap()),
-        ) {
-            if !list.contains(&s) {
-                list.push(s);
-            }
-        }
+        let list = build_tunnel_dns_race_list(servers);
         if list.is_empty() {
             return Err("TIMEOUT:未配置任何隧道 DNS 服务器".to_string());
         }
         let mut set = JoinSet::new();
-        for server in list.into_iter().take(5) {
+        for server in list.into_iter().take(6) {
             let h1 = host.to_string();
             let dev1 = device.to_string();
             set.spawn(async move {
@@ -1126,5 +1162,49 @@ mod tests {
         let a = detect_ipv6_only_sync();
         let b = detect_ipv6_only_sync();
         assert_eq!(a, b);
+    }
+}
+
+#[cfg(test)]
+mod dns_race_tests {
+    use super::build_tunnel_dns_race_list;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn public_fallbacks_not_crowded_out_by_many_pushed_servers() {
+        let pushed: Vec<Ipv4Addr> = [
+            "192.168.1.1",
+            "10.0.0.2",
+            "172.16.0.1",
+            "10.1.1.1",
+            "10.2.2.2",
+        ]
+        .iter()
+        .map(|s| s.parse().unwrap())
+        .collect();
+        let list = build_tunnel_dns_race_list(&pushed);
+        let queried: Vec<Ipv4Addr> = list.into_iter().take(6).collect();
+        assert!(queried.contains(&"8.8.8.8".parse().unwrap()));
+        assert!(queried.contains(&"1.1.1.1".parse().unwrap()));
+        assert!(queried.contains(&pushed[0]));
+        assert!(queried.contains(&pushed[1]));
+    }
+
+    #[test]
+    fn loopback_and_duplicates_filtered_from_pushed() {
+        let pushed: Vec<Ipv4Addr> = ["127.0.0.1", "0.0.0.0", "10.8.0.1", "10.8.0.1"]
+            .iter()
+            .map(|s| s.parse().unwrap())
+            .collect();
+        let list = build_tunnel_dns_race_list(&pushed);
+        assert!(!list.contains(&"127.0.0.1".parse().unwrap()));
+        assert!(!list.contains(&"0.0.0.0".parse().unwrap()));
+        assert_eq!(
+            list.iter()
+                .filter(|&&ip| ip == "10.8.0.1".parse::<Ipv4Addr>().unwrap())
+                .count(),
+            1
+        );
+        assert_eq!(list.first().copied(), Some("10.8.0.1".parse().unwrap()));
     }
 }
