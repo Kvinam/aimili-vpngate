@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
-pub const IP_CLASSIFICATION_VERSION: u32 = 5;
+pub const IP_CLASSIFICATION_VERSION: u32 = 6;
 const IP_CACHE_TTL_SECS: f64 = 7.0 * 24.0 * 3600.0;
 const RETRY_TTL_SECS: f64 = 300.0;
 
@@ -173,6 +173,19 @@ pub fn provider_looks_datacenter(provider_text: &str) -> bool {
         || lower.contains("softether")
 }
 
+/// Official VPN Gate organization / academic server operators (not home broadband).
+/// SoftEther / University of Tsukuba runs official VPN Gate relays on institution server infrastructure
+/// (AS36599, *.vpngate.open.ad.jp). Treat these as hosting/institutional so residential filters stay clean.
+pub fn is_official_vpn_org(owner: &str, as_name: &str, asn: &str) -> bool {
+    let o = owner.to_ascii_lowercase();
+    let a = as_name.to_ascii_lowercase();
+    o.contains("softether")
+        || a.contains("softether")
+        || o.contains("university of tsukuba")
+        || a.contains("university of tsukuba")
+        || parse_asn_number(asn) == Some(36599)
+}
+
 pub fn parse_ipquery_json(ip: &str, data: &Value) -> Option<IpCacheEntry> {
     if data.get("error").is_some() || json_bool(data.get("is_bogon")) {
         return None;
@@ -194,8 +207,11 @@ pub fn parse_ipquery_json(ip: &str, data: &Value) -> Option<IpCacheEntry> {
     let is_proxy = json_bool(risk.and_then(|r| r.get("is_proxy")))
         || json_bool(risk.and_then(|r| r.get("is_vpn")))
         || json_bool(risk.and_then(|r| r.get("is_tor")));
+    let isp_name_for_check = json_str(isp.and_then(|i| i.get("isp")));
     let (ip_type, reason) = if is_mobile {
         ("mobile", "secondary_mobile")
+    } else if is_official_vpn_org(&owner, &isp_name_for_check, &asn) {
+        ("hosting", "official_vpn_org_server")
     } else if is_hosting {
         ("hosting", "secondary_datacenter")
     } else if is_proxy && provider_looks_datacenter(&owner) {
@@ -297,6 +313,8 @@ pub fn parse_ipapi_json(ip: &str, data: &Value) -> Option<IpCacheEntry> {
         || json_bool(data.get("is_vpn"));
     let (ip_type, reason) = if is_mobile {
         ("mobile", "secondary_mobile")
+    } else if is_official_vpn_org(&owner, &owner, &asn) {
+        ("hosting", "official_vpn_org_server")
     } else if is_hosting {
         ("hosting", "secondary_datacenter")
     } else if is_proxy && provider_looks_datacenter(&owner) {
@@ -510,6 +528,12 @@ impl IpClassifier {
                             e.is_hosting = true;
                             e.quality = "datacenter".to_string();
                             e.retry_lookup = false;
+                        } else if cat == "education_research" {
+                            e.ip_type = "hosting".to_string();
+                            e.ip_type_reason = "asn_education_research".to_string();
+                            e.is_hosting = true;
+                            e.quality = "datacenter".to_string();
+                            e.retry_lookup = false;
                         } else if cat == "isp" {
                             e.ip_type = "residential".to_string();
                             e.ip_type_reason = "asn_isp".to_string();
@@ -631,5 +655,39 @@ mod tests {
         assert!(provider_looks_datacenter("VPS provider"));
         assert!(!provider_looks_datacenter("Cloudnet Residential Fiber ISP"));
         assert!(!provider_looks_datacenter("Neuvpsnet Telecom"));
+    }
+}
+
+#[cfg(test)]
+mod official_org_tests {
+    use super::*;
+
+    #[test]
+    fn softether_tsukuba_classified_consistently_hosting_from_both_sources() {
+        let q: Value = serde_json::from_str(r#"{"ip":"219.100.37.50","isp":{"asn":"AS36599","org":"SoftEther Telecommunication Research Institute, LLC","isp":"SoftEther Telecommunication Research Institute, LLC"},"location":{"country":"Japan","country_code":"JP","city":"Tokyo","state":"Tokyo"},"risk":{"is_mobile":false,"is_vpn":false,"is_tor":false,"is_proxy":false,"is_datacenter":false,"risk_score":0}}"#).unwrap();
+        let e1 = parse_ipquery_json("219.100.37.50", &q).unwrap();
+        assert_eq!(e1.ip_type, "hosting");
+        assert_eq!(e1.ip_type_reason, "official_vpn_org_server");
+        assert!(e1.is_hosting);
+        let mut q2 = q.clone();
+        q2["ip"] = Value::String("219.100.37.207".to_string());
+        let e_other = parse_ipquery_json("219.100.37.207", &q2).unwrap();
+        assert_eq!(e1.ip_type, e_other.ip_type);
+
+        let a: Value = serde_json::from_str(r#"{"ip":"219.100.37.50","is_bogon":false,"company":"SoftEther Corporation Academic Communication Division (OPEN Project)","asn":"AS36599 SoftEther Telecommunication Research Institute, LLC","city":"Ushiku","region":"Ibaraki","country":"Japan"}"#).unwrap();
+        let e2 = parse_ipapi_json("219.100.37.50", &a).unwrap();
+        assert_eq!(e2.ip_type, "hosting");
+        assert_eq!(e2.ip_type_reason, "official_vpn_org_server");
+
+        assert!(!is_official_vpn_org(
+            "Korea Telecom",
+            "Korea Telecom",
+            "AS4766"
+        ));
+        assert!(is_official_vpn_org(
+            "SoftEther Telecommunication Research Institute, LLC",
+            "",
+            "AS36599"
+        ));
     }
 }
