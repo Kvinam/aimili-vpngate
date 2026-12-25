@@ -816,7 +816,7 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
     </div>
     <div class="filter-box">
       <div class="node-filter-grid">
-        <div class="field"><label>搜索（IP / 国家 / ISP）</label><input class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="n-q" placeholder="输入关键字过滤" oninput="renderNodeTable()"></div>
+        <div class="field"><label>搜索（国家代码 / 中文名 / IP / ISP）</label><input class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="n-q" placeholder="如 JP、日本、SoftBank、IP" oninput="if(!event.isComposing)renderNodeTable()" oncompositionend="renderNodeTable()"></div>
         <div class="field"><label>国家筛选</label><select class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="n-country" onchange="renderNodeTable()"><option value="">全部国家</option></select></div>
         <div class="field"><label>IP 类型</label>
           <select class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="n-iptype" onchange="renderNodeTable()">
@@ -1212,7 +1212,7 @@ function renderHeaderAndMain(d) {
       ${m.enabled ? '<button class="btn sm red rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="disconnectMain()">断开主连接</button>' : '<button class="btn sm green rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="connectMainAuto()">连接主出口</button>'}
       <button class="btn sm rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="testProxy(${Number(m.proxy_port || 7928)})">测试主代理出口</button>
     </div>`;
-  $('scan-info').textContent = ((d.scan && d.scan.message) || '') + ' · 订阅与节点池维护在后台自动运行';
+  renderScanInfoLine(d);
   const ns = d.node_stats || {};
   const nnum = v => Number(v || 0);
   if ($('ns-total')) {
@@ -1523,11 +1523,31 @@ async function saveRouting() {
   refreshSummary();
 }
 
-function ipFilterText(n) {
-  return (n.ip || '') + ' ' + (n.country || '') + ' ' + (n.country_short || '') + ' ' + (n.owner || '') + ' ' + (n.as_name || '') + ' ' + (n.asn || '') + ' ' + (n.location || '');
+function nodeMatchesSearchToken(n, tok) {
+  // 1-2 letter pure alpha tokens are country code prefixes (e.g. j -> JP, jp -> JP exact).
+  // Never substring-match ISP/location text for short codes so 'jp' cannot match 'JPNIC' etc.
+  if (/^[a-z]{1,2}$/.test(tok)) {
+    return String(n.country_short || '').trim().toLowerCase().startsWith(tok);
+  }
+  if (tok === 'tcp' || tok === 'udp') {
+    return String(n.proto || '').toLowerCase().includes(tok);
+  }
+  if (/^as\d+$/.test(tok)) {
+    return String(n.asn || '').toLowerCase() === tok || String(n.asn || '').toLowerCase().endsWith(':' + tok.slice(2));
+  }
+  const ip = String(n.ip || '').toLowerCase();
+  if (ip.includes(tok)) return true;
+  if (String(n.country || '').toLowerCase().includes(tok)) return true;
+  if (String(n.country_short || '').toLowerCase() === tok) return true;
+  if (String(n.owner || '').toLowerCase().includes(tok)) return true;
+  if (String(n.as_name || '').toLowerCase().includes(tok)) return true;
+  if (String(n.location || '').toLowerCase().includes(tok)) return true;
+  if (String(n.host_name || '').toLowerCase().includes(tok)) return true;
+  return false;
 }
 function filteredNodes() {
-  const q = $('n-q').value.trim().toLowerCase();
+  const q = ($('n-q').value || '').trim().toLowerCase();
+  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
   const cc = $('n-country').value;
   const it = $('n-iptype').value;
   const pr = $('n-proto').value;
@@ -1539,9 +1559,37 @@ function filteredNodes() {
     if (pr === 'tcp' && !(n.proto || '').includes('tcp')) return false;
     if (pr === 'udp' && !(n.proto || '').includes('udp')) return false;
     if (onlyAvail && n.probe_status !== 'available') return false;
-    if (q && !ipFilterText(n).toLowerCase().includes(q)) return false;
+    if (tokens.length && !tokens.every(tok => nodeMatchesSearchToken(n, tok))) return false;
     return true;
   });
+}
+function renderScanInfoLine(d) {
+  const sc = (d && d.scan) || {};
+  const ns = (d && d.node_stats) || {};
+  const parts = [];
+  const ts = Number(sc.last_fetch_at || 0);
+  if (ts > 0) {
+    const dt = new Date(ts * 1000);
+    const p2 = x => String(x).padStart(2, '0');
+    parts.push('上次更新 ' + p2(dt.getHours()) + ':' + p2(dt.getMinutes()) + ':' + p2(dt.getSeconds()));
+  } else {
+    parts.push('等待首次拉取完成');
+  }
+  const total = (ns.total != null) ? Number(ns.total) : Number(sc.node_count || 0);
+  parts.push('当前池 ' + total + ' 个节点');
+  if (sc.source) parts.push('来源：' + sc.source);
+  const testing = Number(ns.testing || 0), queued = Number(ns.queued || 0), notChecked = Number(ns.not_checked || 0);
+  if (testing + queued > 0) {
+    let s = '正在检测 ' + testing + ' 个';
+    if (queued > 0) s += '（排队 ' + queued + '）';
+    if (notChecked > 0) s += '，待检测 ' + notChecked;
+    parts.push(s);
+  } else if (notChecked > 0) {
+    parts.push('待检测 ' + notChecked + ' 个');
+  } else {
+    parts.push('本轮检测已完成');
+  }
+  $('scan-info').textContent = parts.join(' · ');
 }
 function activeSlotIndices() {
   if (!state.summary || !state.summary.exit_slots) return [];

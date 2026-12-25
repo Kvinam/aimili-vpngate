@@ -737,7 +737,7 @@ impl Engine {
         self.persist_nodes().await;
         *self.scan_state.write().await = json!({
             "phase": "fetched",
-            "message": format!("已拉取 {total} 个节点（来源 {source}），后台持续检测中"),
+            "message": format!("节点列表已更新：{total} 个节点"),
             "last_fetch_at": now,
             "source": source,
             "node_count": total,

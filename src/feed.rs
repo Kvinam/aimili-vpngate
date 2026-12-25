@@ -206,6 +206,35 @@ pub fn valid_snapshot_rows(
     Ok((nodes, total_rows))
 }
 
+fn source_host_of(url: &str) -> String {
+    let after = url.split("://").nth(1).unwrap_or(url);
+    let host_port = after.split('/').next().unwrap_or(after).trim();
+    if host_port.starts_with('[') {
+        return host_port
+            .split(']')
+            .next()
+            .unwrap_or(host_port)
+            .trim_start_matches('[')
+            .to_string();
+    }
+    host_port.split(':').next().unwrap_or(host_port).to_string()
+}
+
+fn short_source_name(url: &str) -> String {
+    let host = source_host_of(url).to_ascii_lowercase();
+    match host.as_str() {
+        "www.vpngate.net" | "vpngate.net" => "官方源".to_string(),
+        "openmili.github.io" => "Pages镜像".to_string(),
+        _ => {
+            if host.is_empty() {
+                url.to_string()
+            } else {
+                host
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct NodeFeed {
     http: reqwest::Client,
@@ -259,12 +288,12 @@ impl NodeFeed {
     ) -> Result<(String, String, Vec<Node>)> {
         if let Ok(local_csv) = std::fs::read_to_string(&self.snapshot_path) {
             if let Ok((nodes, _)) = valid_snapshot_rows(&local_csv, self.max_scan_rows, dc) {
-                return Ok(("local_cache_snapshot".to_string(), local_csv, nodes));
+                return Ok(("本地缓存快照".to_string(), local_csv, nodes));
             }
         }
         if let Some(bundled) = &self.bundled_mirror {
             if let Ok((nodes, _)) = valid_snapshot_rows(bundled, self.max_scan_rows, dc) {
-                return Ok(("bundled_mirror".to_string(), bundled.clone(), nodes));
+                return Ok(("内置镜像快照".to_string(), bundled.clone(), nodes));
             }
         }
         bail!("all node sources failed: {}", errors.join(" | "))
@@ -290,11 +319,15 @@ impl NodeFeed {
         }
         let mut errors = Vec::new();
         while let Some(joined) = set.join_next().await {
-            if let Ok((idx, url, Ok((csv_text, nodes)))) = joined {
+            if let Ok((_idx, url, Ok((csv_text, nodes)))) = joined {
                 set.abort_all();
                 // Keep the original network CSV bytes on disk for offline fallback.
                 let _ = atomic_write(&self.snapshot_path, csv_text.as_bytes(), 0o600);
-                return Ok((format!("url[{idx}]: {url}"), csv_text, nodes));
+                return Ok((
+                    format!("{}（单源竞速）", short_source_name(&url)),
+                    csv_text,
+                    nodes,
+                ));
             } else if let Ok((_idx, url, Err(e))) = joined {
                 errors.push(format!(
                     "{url}: {}",
@@ -396,13 +429,13 @@ impl NodeFeed {
         ok_results.sort_by_key(|r| r.0);
 
         let source_label = if ok_results.len() == 1 {
-            format!("url[{}]: {}", ok_results[0].0, ok_results[0].1)
+            short_source_name(&ok_results[0].1)
         } else {
             let parts: Vec<String> = ok_results
                 .iter()
-                .map(|(idx, _, _, nodes)| format!("url[{idx}]({})", nodes.len()))
+                .map(|(_, url, _, nodes)| format!("{} {}", short_source_name(url), nodes.len()))
                 .collect();
-            format!("多源合并[{}]", parts.join("+"))
+            format!("{}（已合并去重）", parts.join(" + "))
         };
         // Store a genuine VPNGate CSV snapshot (highest-priority successful source) for offline fallback.
         let snapshot_csv = ok_results[0].2.clone();
@@ -673,6 +706,26 @@ mod tests {
     }
 
     #[test]
+    fn short_source_name_labels_known_sources_cleanly() {
+        assert_eq!(
+            short_source_name("https://www.vpngate.net/api/iphone/"),
+            "官方源"
+        );
+        assert_eq!(
+            short_source_name("https://openmili.github.io/aimili-vpngate/vpngate.csv"),
+            "Pages镜像"
+        );
+        assert_eq!(
+            short_source_name("https://mirror.example.com/a.csv"),
+            "mirror.example.com"
+        );
+        assert_eq!(
+            source_host_of("http://[2001:db8::1]:8080/csv"),
+            "2001:db8::1"
+        );
+    }
+
+    #[test]
     fn merge_union_dedups_and_truncates_fairly() {
         let csv_a = make_csv(&[
             ("10.1.0.1", 443, "tcp", "hg-a1.opengw.net"),
@@ -741,15 +794,16 @@ mod tests {
         let elapsed = t0.elapsed();
 
         assert!(
-            source.starts_with("多源合并["),
+            source.contains("已合并去重"),
             "unexpected source label: {source}"
         );
         assert!(
-            source.contains("url[0](3)") && source.contains("url[1](3)"),
+            source.ends_with("（已合并去重）") && source.contains(" + "),
             "label: {source}"
         );
-        assert!(
-            !source.contains("url[2]"),
+        assert_eq!(
+            source.matches(" 3").count(),
+            2,
             "slow source must be cut off: {source}"
         );
         let ips: BTreeSet<&str> = nodes.iter().map(|n| n.ip.as_str()).collect();
@@ -793,7 +847,7 @@ mod tests {
             .expect("slow source should still succeed");
         let elapsed = t0.elapsed();
         assert_eq!(nodes.len(), 4);
-        assert_eq!(source, format!("url[1]: {url_b}"));
+        assert_eq!(source, short_source_name(&url_b));
         assert!(
             elapsed >= Duration::from_millis(3500),
             "should keep waiting while zero successes: {elapsed:?}"
@@ -827,7 +881,7 @@ mod tests {
             "race mode must return fast winner immediately"
         );
         assert_eq!(nodes.len(), 3);
-        assert_eq!(source, format!("url[0]: {url_a}"));
+        assert_eq!(source, format!("{}（单源竞速）", short_source_name(&url_a)));
     }
     #[tokio::test]
     async fn fetch_one_source_falls_back_to_curl_when_reqwest_rejected() {
