@@ -681,6 +681,7 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
       <button class="btn rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" title="后台完整检测优先的 20 个候选节点" onclick="testBatch(20)"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg>检测前 20</button>
       <button class="btn green rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" title="多出口自检（含真实 SOCKS 出口检测）" onclick="runSelfcheck()"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>自检</button>
       <button class="btn primary rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" title="导出 3x-ui / Xray 多出口出站配置" onclick="show3xui()"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>3x-ui 导出</button>
+      <button class="btn rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" title="批量导出 SOCKS5 代理地址（多格式、筛选、复制与下载）" onclick="openSocks5Export()"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Socks5 导出</button>
       <button class="btn rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="showLogs()"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>日志</button>
       <button class="btn rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" title="DNS64/NAT64 网络参数、代理认证与面板账号密码设置" onclick="openSettingsDrawer()"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>网络与账号</button>
       <button class="btn theme-btn rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" id="theme-toggle" title="切换深色 / 浅色主题" onclick="toggleTheme()"></button>
@@ -714,6 +715,7 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
       <span class="title-wrap"><span class="h-ico purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 5V2m0 17v-3M5 12H2m20 0h-3"/><circle cx="12" cy="12" r="9"/></svg></span>添加多出口 <span class="sub" style="margin:0;font-weight:400">先设默认条件，再添加出口</span></span>
       <div class="badge-row">
         <button class="btn sm rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="runSelfcheck()">自检槽位</button>
+        <button class="btn sm rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="openSocks5Export()">批量导出 Socks5</button>
         <button class="btn sm primary rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="show3xui()">导出 3x-ui 出站</button>
       </div>
     </h2>
@@ -1010,7 +1012,7 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
 <script>
 const state = {
   summary: null, nodes: [], page: 1, pageSize: 50, lastSlotKeys: '',
-  modalText: '', dirty: new Set(), pageSizeExplicit: false
+  modalText: '', dirty: new Set(), pageSizeExplicit: false, socks5ExportText: '', s5Timer: null
 };
 let pageNum = 1;
 const $ = id => document.getElementById(id);
@@ -1698,6 +1700,119 @@ async function show3xui() {
     <h3 style="margin:10px 0 6px">Xray outbounds / routing 模板</h3><pre>${esc(txt)}</pre>`;
   openModal('3x-ui / Xray 多出口出站配置', html, txt);
 }
+function collectSocks5Opts() {
+  const slots = [];
+  document.querySelectorAll('.s5-slot-cb').forEach(cb => { if (cb.checked) slots.push(Number(cb.getAttribute('data-slot'))); });
+  return {
+    format: $('s5-fmt').value,
+    filter: $('s5-filter').value,
+    include_main: $('s5-inc-main').checked,
+    include_auth: $('s5-inc-auth') ? $('s5-inc-auth').checked : true,
+    slots: slots,
+    host_override: $('s5-host-override') ? $('s5-host-override').value : ''
+  };
+}
+async function openSocks5Export() {
+  if (!state.summary) {
+    const gs = await api('/api/gateway_status');
+    if (gs && !gs.auth_required) state.summary = gs;
+  }
+  const slots = (state.summary && state.summary.exit_slots && state.summary.exit_slots.slots) || [];
+  const proxyAuth = !!(state.summary && state.summary.settings && state.summary.settings.proxy && state.summary.settings.proxy.proxy_auth_enabled);
+  let slotRows = '';
+  for (const s of slots) {
+    const stTxt = s.paused ? '已停止' : (s.status === 'up' ? (s.egress_ok ? '出口正常' : '复验中') : (s.status === 'connecting' ? '连接中' : '未连接'));
+    const nodeTxt = s.country ? (s.country + (s.exit_ip ? ' ' + s.exit_ip : '')) : (s.ip || '—');
+    slotRows += '<label class="check-label" style="white-space:normal;font-weight:400">' +
+      '<input type="checkbox" class="s5-slot-cb" data-slot="' + Number(s.slot) + '" checked onchange="refreshSocks5Export()">' +
+      '<span>槽位 #' + Number(s.slot) + ' · 端口 ' + Number(s.port) + '（' + esc(stTxt) + ' · ' + esc(nodeTxt) + '）</span></label>';
+  }
+  const authAttr = proxyAuth ? 'checked' : 'disabled';
+  const authNote = proxyAuth ? '已启用代理认证' : '未启用代理认证（勾选无效，自动忽略）';
+  const html = '<div class="small-note" style="margin-bottom:12px">按选项实时生成纯文本列表，每行一个 SOCKS5 入口，可一键复制或下载 .txt。给别的电脑/手机用时可在「地址覆盖」里填服务器 IP。</div>' +
+    '<div class="form-grid-2">' +
+      '<div class="field"><label>导出格式</label>' +
+        '<select class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="s5-fmt" onchange="refreshSocks5Export()">' +
+          '<option value="url">socks5://[user:pass@]host:port（通用）</option>' +
+          '<option value="hostport">host:port（纯地址端口）</option>' +
+          '<option value="ipauth">host:port:user:pass（带认证四段式）</option>' +
+        '</select></div>' +
+      '<div class="field"><label>槽位状态过滤</label>' +
+        '<select class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="s5-filter" onchange="refreshSocks5Export()">' +
+          '<option value="all">全部所选槽位（含未连接/暂停，便于预配置）</option>' +
+          '<option value="up">仅隧道已连接（up）的槽位</option>' +
+          '<option value="egress_ok">仅出口验证正常（egress_ok）的槽位</option>' +
+        '</select></div>' +
+    '</div>' +
+    '<div class="form-grid-2" style="margin-top:10px">' +
+      '<div class="field"><label>包含范围</label><div style="display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;min-height:34px">' +
+        '<label class="check-label"><input type="checkbox" id="s5-inc-main" checked onchange="refreshSocks5Export()"><span>包含主代理</span></label>' +
+        '<label class="check-label"><input type="checkbox" id="s5-inc-auth" ' + authAttr + ' onchange="refreshSocks5Export()"><span>带账号密码</span></label>' +
+      '</div><div class="small-note">' + authNote + '</div></div>' +
+      '<div class="field"><label>地址覆盖（可选，给外部客户端用时填服务器 IP）</label>' +
+        '<input class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="s5-host-override" placeholder="留空 = 默认本地地址；如填 2a02:... 或域名" oninput="scheduleSocks5Refresh()">' +
+      '</div>' +
+    '</div>' +
+    '<div class="field" style="margin-top:10px"><label>选择槽位</label>' +
+      '<div class="toolbar" style="margin-bottom:6px;gap:6px">' +
+        '<button type="button" class="btn sm rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="toggleAllSocks5Slots(true)">全选</button>' +
+        '<button type="button" class="btn sm rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="toggleAllSocks5Slots(false)">全不选</button>' +
+        '<span class="small-note">已配置槽位共 ' + slots.length + ' 个</span>' +
+      '</div>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:6px 16px;max-height:132px;overflow-y:auto;padding:8px 10px;border:1px solid var(--border-card);border-radius:8px">' +
+        (slotRows || '<span class="small-note">当前没有已配置的多出口槽位（仍可导出主代理或先添加多出口）</span>') +
+      '</div></div>' +
+    '<div class="small-note" id="s5-count" style="margin:12px 0 6px">正在生成…</div>' +
+    '<pre id="s5-preview" style="max-height:240px;margin:0">正在生成…</pre>' +
+    '<div class="toolbar" style="margin-top:12px">' +
+      '<button type="button" class="btn primary rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="copySocks5Export()">一键复制列表</button>' +
+      '<button type="button" class="btn rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="downloadSocks5Export()">下载 .txt 文件</button>' +
+    '</div>';
+  openModal('批量导出 Socks5 代理地址', html, '');
+  refreshSocks5Export();
+}
+function scheduleSocks5Refresh() {
+  if (state.s5Timer) clearTimeout(state.s5Timer);
+  state.s5Timer = setTimeout(refreshSocks5Export, 200);
+}
+function toggleAllSocks5Slots(on) {
+  document.querySelectorAll('.s5-slot-cb').forEach(cb => { cb.checked = !!on; });
+  refreshSocks5Export();
+}
+async function refreshSocks5Export() {
+  if (!$('s5-preview')) return;
+  const r = await api('/api/export_socks5', collectSocks5Opts());
+  if (!$('s5-preview')) return;
+  if (r && r.ok) {
+    state.socks5ExportText = r.text || '';
+    $('s5-preview').textContent = r.text || '（没有符合当前筛选条件的代理，请调整勾选或过滤条件）';
+    $('s5-count').textContent = '共 ' + (r.count || 0) + ' 条' + (r.proxy_auth_enabled && $('s5-inc-auth').checked ? ' · 已嵌入代理认证信息' : ' · 不含认证信息');
+    state.modalText = r.text || '';
+    $('modal-copy-btn').style.display = state.modalText ? '' : 'none';
+  } else {
+    state.socks5ExportText = '';
+    $('s5-preview').textContent = (r && r.error) || '生成失败';
+    $('s5-count').textContent = '生成失败';
+  }
+}
+function copySocks5Export() {
+  if (!state.socks5ExportText) { toast('当前没有可复制的地址', true); return; }
+  copyText(state.socks5ExportText);
+}
+function downloadSocks5Export() {
+  if (!state.socks5ExportText) { toast('当前没有可下载的地址', true); return; }
+  const blob = new Blob([state.socks5ExportText + '\n'], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'aimili-socks5.txt';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast('已开始下载 aimili-socks5.txt');
+}
+
 async function showLogs() {
   const r = await api('/api/logs?limit=200');
   const logs = r.logs || [];

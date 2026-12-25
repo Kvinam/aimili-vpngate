@@ -56,6 +56,7 @@ pub fn build_router(engine: Arc<Engine>) -> Router {
         .route("/api/doctor", get(h_selfcheck))
         .route("/api/exit_slots", get(h_exit_slots))
         .route("/api/exit_slots/3xui", get(h_exit_slots_3xui))
+        .route("/api/export_socks5", post(h_export_socks5))
         .route("/api/update_exit_slots", post(h_update_exit_slots))
         .route("/api/set_slot_country", post(h_set_slot_country))
         .route("/api/set_slot_isp", post(h_set_slot_isp))
@@ -597,6 +598,10 @@ async fn h_exit_slots(State(st): State<ApiState>) -> Json<Value> {
 
 async fn h_exit_slots_3xui(State(st): State<ApiState>) -> Json<Value> {
     Json(st.engine.build_3xui_outbounds().await)
+}
+
+async fn h_export_socks5(State(st): State<ApiState>, Json(body): Json<Value>) -> Json<Value> {
+    Json(st.engine.export_socks5(&body).await)
 }
 
 async fn h_update_exit_slots(State(st): State<ApiState>, Json(body): Json<Value>) -> Response {

@@ -193,6 +193,35 @@ pub fn socks5_url(host: &str, port: u16, auth: Option<&(String, String)>) -> Str
     }
 }
 
+/// Format a SOCKS5 endpoint in one of three export formats:
+/// "url" = socks5://[user:pass@]host:port, "hostport" = host:port, "ipauth" = host:port:user:pass.
+pub fn format_socks5_endpoint(
+    host: &str,
+    port: u16,
+    auth: Option<&(String, String)>,
+    format: &str,
+    include_auth: bool,
+) -> String {
+    let clean_host = match host {
+        "0.0.0.0" | "::" | "" => "127.0.0.1".to_string(),
+        h => h.trim_matches(['[', ']']).to_string(),
+    };
+    let hpart = if clean_host.contains(':') {
+        format!("[{clean_host}]")
+    } else {
+        clean_host.clone()
+    };
+    let auth_use = if include_auth { auth } else { None };
+    match format {
+        "hostport" => format!("{hpart}:{port}"),
+        "ipauth" => match auth_use {
+            Some((u, p)) if !u.is_empty() => format!("{hpart}:{port}:{u}:{p}"),
+            _ => format!("{hpart}:{port}"),
+        },
+        _ => socks5_url(&clean_host, port, auth_use),
+    }
+}
+
 impl Engine {
     pub async fn new(
         paths: Paths,
@@ -2331,6 +2360,142 @@ impl Engine {
         })
     }
 
+    pub async fn export_socks5(&self, payload: &Value) -> Value {
+        let s = self.get_settings().await;
+        let format = payload
+            .get("format")
+            .and_then(|v| v.as_str())
+            .unwrap_or("url");
+        let format = match format {
+            "url" | "hostport" | "ipauth" => format,
+            _ => "url",
+        };
+        let filter = payload
+            .get("filter")
+            .and_then(|v| v.as_str())
+            .unwrap_or("all");
+        let include_main = payload
+            .get("include_main")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let include_auth = payload
+            .get("include_auth")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+
+        let raw_override = payload
+            .get("host_override")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches("socks5://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/');
+        let host_override = raw_override.trim_matches(['[', ']']);
+        if !host_override.is_empty() {
+            let bad_chars = host_override
+                .chars()
+                .any(|c| c.is_whitespace() || c == '/' || c == '@');
+            let ipv6_ok = host_override.parse::<std::net::Ipv6Addr>().is_ok();
+            if bad_chars || (host_override.contains(':') && !ipv6_ok) {
+                return json!({
+                    "ok": false,
+                    "error": "地址覆盖请只填 IP 或域名（IPv6 直接填地址），不要带端口、账号或路径"
+                });
+            }
+        }
+
+        let slot_filter: Option<std::collections::BTreeSet<u32>> =
+            payload.get("slots").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_u64())
+                    .map(|n| n as u32)
+                    .collect()
+            });
+
+        let pass_filter = |status: &str, egress_ok: bool, paused: bool| match filter {
+            "up" => status == "up" && !paused,
+            "egress_ok" => status == "up" && egress_ok && !paused,
+            _ => true,
+        };
+
+        let auth = s.proxy.auth_pair();
+        let mut lines = Vec::new();
+        let mut items = Vec::new();
+
+        if include_main {
+            let m = self.main_view().await;
+            let st_status = m.get("status").and_then(|v| v.as_str()).unwrap_or("");
+            let eg_ok = m
+                .get("egress_ok")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if pass_filter(st_status, eg_ok, false) {
+                let port = s.proxy.main_port;
+                let default_host = s.proxy.main_host.as_str();
+                let eff_host = if host_override.is_empty() {
+                    default_host
+                } else {
+                    host_override
+                };
+                let val =
+                    format_socks5_endpoint(eff_host, port, auth.as_ref(), format, include_auth);
+                lines.push(val.clone());
+                items.push(json!({
+                    "kind": "main", "slot": Value::Null, "label": "主代理", "host": eff_host, "port": port,
+                    "country": m.get("country").and_then(|v| v.as_str()).unwrap_or(""),
+                    "exit_ip": m.get("exit_ip").and_then(|v| v.as_str()).unwrap_or(""),
+                    "status": st_status, "egress_ok": eg_ok, "paused": false, "value": val
+                }));
+            }
+        }
+
+        let live = self.slot_live.read().await;
+        for i in &s.multi_exit.active_slots {
+            if let Some(set) = &slot_filter {
+                if !set.contains(i) {
+                    continue;
+                }
+            }
+            let paused = s.multi_exit.paused_slots.contains(i);
+            let (st_status, country, exit_ip, eg_ok) = match live.get(i) {
+                Some(st) => (
+                    st.status.clone(),
+                    st.country.clone(),
+                    st.exit_ip.clone(),
+                    st.egress_ok,
+                ),
+                None => ("pending".to_string(), String::new(), String::new(), false),
+            };
+            if !pass_filter(&st_status, eg_ok, paused) {
+                continue;
+            }
+            let port = s.proxy.slot_port(*i);
+            let default_host = s.proxy.slot_host.as_str();
+            let eff_host = if host_override.is_empty() {
+                default_host
+            } else {
+                host_override
+            };
+            let val = format_socks5_endpoint(eff_host, port, auth.as_ref(), format, include_auth);
+            lines.push(val.clone());
+            items.push(json!({
+                "kind": "slot", "slot": i, "label": format!("槽位 #{i}"), "host": eff_host, "port": port,
+                "country": country, "exit_ip": exit_ip,
+                "status": st_status, "egress_ok": eg_ok, "paused": paused, "value": val
+            }));
+        }
+
+        json!({
+            "ok": true,
+            "count": lines.len(),
+            "text": lines.join("\n"),
+            "items": items,
+            "proxy_auth_enabled": auth.is_some(),
+            "format": format,
+        })
+    }
+
     async fn check_all_slots_egress(&self) {
         let s = self.get_settings().await;
         let mut targets = Vec::new();
@@ -3119,5 +3284,47 @@ mod probe_cooldown_tests {
             .collect();
         let ex = select_probe_batch(&mut nodes, &scores, &explicit_ids, &busy, true, 10, now);
         assert_eq!(ex.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod socks5_export_tests {
+    use super::format_socks5_endpoint;
+
+    #[test]
+    fn format_socks5_endpoint_variants() {
+        let auth = Some(("alice".to_string(), "p@ss word".to_string()));
+        assert_eq!(
+            format_socks5_endpoint("127.0.0.1", 17928, auth.as_ref(), "url", true),
+            "socks5://alice:p%40ss%20word@127.0.0.1:17928"
+        );
+        assert_eq!(
+            format_socks5_endpoint("127.0.0.1", 17928, auth.as_ref(), "url", false),
+            "socks5://127.0.0.1:17928"
+        );
+        assert_eq!(
+            format_socks5_endpoint("0.0.0.0", 7928, None, "hostport", true),
+            "127.0.0.1:7928"
+        );
+        assert_eq!(
+            format_socks5_endpoint("::", 17928, None, "url", true),
+            "socks5://127.0.0.1:17928"
+        );
+        assert_eq!(
+            format_socks5_endpoint("2a02:180:6:1::697", 17928, None, "url", true),
+            "socks5://[2a02:180:6:1::697]:17928"
+        );
+        assert_eq!(
+            format_socks5_endpoint("127.0.0.1", 17929, auth.as_ref(), "ipauth", true),
+            "127.0.0.1:17929:alice:p@ss word"
+        );
+        assert_eq!(
+            format_socks5_endpoint("127.0.0.1", 17929, None, "ipauth", true),
+            "127.0.0.1:17929"
+        );
+        assert_eq!(
+            format_socks5_endpoint("2a02:180:6:1::697", 17929, auth.as_ref(), "ipauth", true),
+            "[2a02:180:6:1::697]:17929:alice:p@ss word"
+        );
     }
 }
