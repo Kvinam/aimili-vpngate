@@ -70,6 +70,7 @@ pub struct Engine {
     pub probe_sem: Arc<tokio::sync::Semaphore>,
     pub probe_sem_target: Mutex<usize>,
     pub feed_busy: AtomicBool,
+    pub official_backfill_busy: AtomicBool,
     pub used_test_tuns: Arc<Mutex<HashSet<u32>>>,
     pub last_targeted_probe_epoch: AtomicU64,
     pub scan_state: RwLock<Value>,
@@ -148,6 +149,8 @@ fn select_probe_batch(
     }
     picked
 }
+
+type NodesFetchRx = tokio::sync::oneshot::Receiver<Result<Vec<Node>>>;
 
 struct BusyFlagGuard<'a> {
     flag: &'a AtomicBool,
@@ -323,6 +326,7 @@ impl Engine {
             probe_sem: Arc::new(tokio::sync::Semaphore::new(init_probe_workers)),
             probe_sem_target: Mutex::new(init_probe_workers),
             feed_busy: AtomicBool::new(false),
+            official_backfill_busy: AtomicBool::new(false),
             used_test_tuns: Arc::new(Mutex::new(HashSet::new())),
             last_targeted_probe_epoch: AtomicU64::new(0),
             scan_state: RwLock::new(json!({"phase": "init", "message": "初始化完成"})),
@@ -528,7 +532,19 @@ impl Engine {
                     eng.log("WARNING", "Nodes", &format!("初始节点拉取失败: {e}"));
                 }
                 loop {
-                    let secs = eng.get_settings().await.network.fetch_interval_secs.max(60);
+                    let base_secs = eng.get_settings().await.network.fetch_interval_secs.max(60);
+                    let got_official = {
+                        let st = eng.scan_state.read().await;
+                        st.get("official_in_pool")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(true)
+                    };
+                    // If mirror fallback is still active, retry official source within <=120s instead of waiting 21 minutes.
+                    let secs = if got_official {
+                        base_secs
+                    } else {
+                        base_secs.min(120)
+                    };
                     tokio::select! {
                         _ = sd.changed() => break,
                         _ = tokio::time::sleep(Duration::from_secs(secs)) => {}
@@ -690,29 +706,31 @@ impl Engine {
         self.log("INFO", "Core", "清理完成");
     }
 
-    pub async fn refresh_nodes(&self) -> Result<String> {
-        if self.feed_busy.swap(true, Ordering::SeqCst) {
-            return Ok("节点拉取正在进行中".to_string());
-        }
-        let _guard = BusyFlagGuard {
-            flag: &self.feed_busy,
-        };
-        {
-            let s = self.get_settings().await;
-            let feed = self.feed.read().await;
-            *feed.discovery_countries.write().await = s.routing.discovery_countries.clone();
-        }
-        let feed = self.feed.read().await.clone();
-        let (source, _csv, fetched) = feed.fetch_best_csv().await?;
-        let now = now_ts();
-        let prev_nodes = self.nodes.read().await.clone();
-        let prev_map: HashMap<String, Node> =
-            prev_nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
-
-        let mut merged = Vec::with_capacity(fetched.len());
+    async fn apply_fetched_nodes(
+        &self,
+        fetched: Vec<Node>,
+        keep_existing_unlisted: bool,
+        max_rows: usize,
+    ) -> Result<usize> {
+        // Write config files before taking the pool write lock (paths are deterministic per node id).
+        let mut prepared = Vec::with_capacity(fetched.len());
         for mut n in fetched {
             let cfg_path = write_node_config_file(&self.paths.configs_dir(), &n)?;
             n.config_file = cfg_path.to_string_lossy().to_string();
+            prepared.push(n);
+        }
+
+        let mut guard = self.nodes.write().await;
+        let prev_vec = std::mem::take(&mut *guard);
+        let prev_map: HashMap<String, Node> =
+            prev_vec.into_iter().map(|n| (n.id.clone(), n)).collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut merged = Vec::with_capacity(prepared.len());
+
+        for mut n in prepared {
+            if !seen.insert(n.id.clone()) {
+                continue;
+            }
             if let Some(old) = prev_map.get(&n.id) {
                 merge_enrichment_only(&mut n, old);
                 if matches!(old.probe_status.as_str(), "available" | "unavailable") {
@@ -730,24 +748,374 @@ impl Engine {
             }
             merged.push(n);
         }
+        if keep_existing_unlisted {
+            for (id, old) in &prev_map {
+                if !seen.contains(id) {
+                    merged.push(old.clone());
+                }
+            }
+        }
+
         self.classifier.apply_cached_to_nodes(&mut merged);
         merged.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+        if max_rows > 0 && merged.len() > max_rows {
+            merged.truncate(max_rows);
+        }
         let total = merged.len();
-        *self.nodes.write().await = merged;
+        *guard = merged;
+        drop(guard);
         self.persist_nodes().await;
+        Ok(total)
+    }
+
+    async fn write_scan_fields(
+        &self,
+        phase: &str,
+        source: &str,
+        total: usize,
+        last_fetch_at: f64,
+        message: &str,
+        official_in_pool: bool,
+    ) {
         *self.scan_state.write().await = json!({
-            "phase": "fetched",
-            "message": format!("节点列表已更新：{total} 个节点"),
-            "last_fetch_at": now,
+            "phase": phase,
+            "message": message,
+            "last_fetch_at": last_fetch_at,
             "source": source,
             "node_count": total,
+            "official_in_pool": official_in_pool,
         });
-        self.log(
-            "INFO",
-            "Nodes",
-            &format!("节点列表更新完成：{total} 个（来源 {source}）"),
-        );
-        Ok(format!("获取 {total} 个节点"))
+    }
+
+    pub async fn refresh_nodes(&self) -> Result<String> {
+        if self.feed_busy.swap(true, Ordering::SeqCst) {
+            return Ok("节点拉取正在进行中".to_string());
+        }
+        let _guard = BusyFlagGuard {
+            flag: &self.feed_busy,
+        };
+        let s = self.get_settings().await;
+        let feed = self.feed.read().await.clone();
+        *feed.discovery_countries.write().await = s.routing.discovery_countries.clone();
+        let max_rows = s.network.max_scan_rows;
+
+        // Race mode, or custom URLs without official vpngate.net: run standard merge/race directly.
+        if s.network.fetch_mode == "race" || feed.official_urls().is_empty() {
+            let (source, _csv, fetched) = feed.fetch_best_csv().await?;
+            let total = self.apply_fetched_nodes(fetched, false, max_rows).await?;
+            let now = now_ts();
+            let official_in_pool = s.network.fetch_mode != "race"
+                || source.starts_with("官方源")
+                || feed.official_urls().is_empty();
+            self.write_scan_fields(
+                "fetched",
+                &source,
+                total,
+                now,
+                &format!("节点列表已更新：{total} 个节点"),
+                official_in_pool,
+            )
+            .await;
+            self.log(
+                "INFO",
+                "Nodes",
+                &format!("节点列表更新完成：{total} 个（来源 {source}）"),
+            );
+            return Ok(format!("已更新 {total} 个节点（{source}）"));
+        }
+
+        // Official-first strategy:
+        // 1) Prefer official source within fast window; merge with already-returned mirrors on success.
+        // 2) If official is slow/unavailable, apply mirror immediately and backfill official later (with one later retry).
+        let official_url = match feed.official_urls().into_iter().next() {
+            Some(u) => u,
+            None => unreachable!(),
+        };
+        let mirror_urls = feed.other_urls();
+        let fast_window = Duration::from_secs(s.network.api_merge_window_secs.clamp(3, 60));
+
+        let (prev_ts, prev_src) = {
+            let st = self.scan_state.read().await;
+            (
+                st.get("last_fetch_at")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0),
+                st.get("source")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            )
+        };
+        let cur_pool_n = self.nodes.read().await.len();
+        *self.scan_state.write().await = json!({
+            "phase": "fetching",
+            "message": "正在优先拉取官方源…",
+            "last_fetch_at": prev_ts,
+            "source": prev_src,
+            "node_count": cur_pool_n,
+            "official_in_pool": prev_ts > 0.0,
+        });
+
+        // Spawn official task and notify completion over oneshot so we can hand pending receiver to backfill task.
+        let (off_tx, mut off_rx) = tokio::sync::oneshot::channel::<Result<Vec<Node>>>();
+        {
+            let f = feed.clone();
+            let u = official_url.clone();
+            tokio::spawn(async move {
+                let r = f.fetch_one(&u).await.map(|(_, nodes)| nodes);
+                let _ = off_tx.send(r);
+            });
+        }
+
+        // Spawn mirror tasks concurrently so fallback data is ready if official is slow.
+        let mut mirror_set = tokio::task::JoinSet::new();
+        for u in &mirror_urls {
+            let f = feed.clone();
+            let url_c = u.clone();
+            mirror_set.spawn(async move {
+                let r = f.fetch_one(&url_c).await;
+                (url_c, r)
+            });
+        }
+
+        let start = tokio::time::Instant::now();
+        let deadline = start + fast_window;
+        let mut off_res: Option<Result<Vec<Node>>> = None;
+        let mut off_rx_done = false;
+        let mut mirror_ok: Vec<(String, String, Vec<Node>)> = Vec::new();
+
+        while !off_rx_done {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let wait = deadline - now;
+            tokio::select! {
+                r = &mut off_rx, if !off_rx_done => {
+                    off_rx_done = true;
+                    off_res = Some(match r {
+                        Ok(inner) => inner,
+                        Err(_) => Err(anyhow::anyhow!("official fetch channel closed")),
+                    });
+                }
+                joined = mirror_set.join_next(), if !mirror_set.is_empty() => {
+                    if let Some(Ok((url, Ok((csv, nodes))))) = joined {
+                        mirror_ok.push((url, csv, nodes));
+                    }
+                }
+                _ = tokio::time::sleep(wait) => {
+                    break;
+                }
+            }
+        }
+
+        if let Some(Ok(off_nodes)) = off_res {
+            // Official succeeded within fast window: merge official (priority) with mirrors collected so far.
+            let off_count = off_nodes.len();
+            let mut lists = vec![off_nodes];
+            let mut mirror_total = 0usize;
+            for (_, _, mnodes) in mirror_ok {
+                mirror_total += mnodes.len();
+                lists.push(mnodes);
+            }
+            mirror_set.abort_all();
+            let merged = crate::feed::merge_source_nodes(&lists, max_rows);
+            let total = self.apply_fetched_nodes(merged, false, max_rows).await?;
+            let now = now_ts();
+            let label = if mirror_total == 0 {
+                crate::feed::short_source_name(&official_url)
+            } else {
+                format!(
+                    "{} {} + 镜像 {}（已合并去重）",
+                    crate::feed::short_source_name(&official_url),
+                    off_count,
+                    mirror_total
+                )
+            };
+            self.write_scan_fields(
+                "fetched",
+                &label,
+                total,
+                now,
+                &format!("官方源拉取成功，当前池 {total} 个节点"),
+                true,
+            )
+            .await;
+            self.log(
+                "INFO",
+                "Nodes",
+                &format!("官方源优先拉取完成：当前池 {total} 个节点（{label}）"),
+            );
+            return Ok(format!("已更新 {total} 个节点（{label}）"));
+        }
+
+        // Official slow or failed fast: ensure we have mirror nodes (give mirrors short extra time if not finished yet).
+        let mirror_wait_deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        while mirror_ok.is_empty() && !mirror_set.is_empty() {
+            let now = tokio::time::Instant::now();
+            if now >= mirror_wait_deadline {
+                break;
+            }
+            let wait = mirror_wait_deadline - now;
+            tokio::select! {
+                joined = mirror_set.join_next() => {
+                    if let Some(Ok((url, Ok((csv, nodes))))) = joined {
+                        mirror_ok.push((url, csv, nodes));
+                    }
+                }
+                _ = tokio::time::sleep(wait) => { break; }
+            }
+        }
+        mirror_set.abort_all();
+
+        if !mirror_ok.is_empty() {
+            let mirror_label = crate::feed::short_source_name(&mirror_ok[0].0);
+            let mut m_lists = Vec::new();
+            for (_, _, mnodes) in &mirror_ok {
+                m_lists.push(mnodes.clone());
+            }
+            let mirror_merged = crate::feed::merge_source_nodes(&m_lists, max_rows);
+            let total = self
+                .apply_fetched_nodes(mirror_merged, false, max_rows)
+                .await?;
+            let now = now_ts();
+            let fallback_source = format!("{mirror_label}（官方源响应慢，先兜底）");
+            self.write_scan_fields(
+                "backfilling",
+                &fallback_source,
+                total,
+                now,
+                &format!("已先用镜像更新（{total} 个），后台拉取官方源合并中"),
+                false,
+            )
+            .await;
+            self.log(
+                "INFO",
+                "Nodes",
+                &format!("官方源在窗口内未返回，已先用 {mirror_label} 更新（{total} 个），后台继续拉取官方源并合并"),
+            );
+
+            // Spawn background official backfill + delayed retry -> union merge into current pool.
+            let pending_rx: Option<NodesFetchRx> = if !off_rx_done { Some(off_rx) } else { None };
+
+            if self
+                .official_backfill_busy
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                if let Some(eng) = self.me.get().and_then(|w| w.upgrade()) {
+                    tokio::spawn(async move {
+                        let _bf_guard = BusyFlagGuard {
+                            flag: &eng.official_backfill_busy,
+                        };
+                        let mut got_official: Option<Vec<Node>> = None;
+                        if let Some(mut rx) = pending_rx {
+                            let budget = eng
+                                .get_settings()
+                                .await
+                                .network
+                                .api_fetch_timeout_secs
+                                .max(15)
+                                .saturating_add(20);
+                            if let Ok(Ok(Ok(nodes))) =
+                                tokio::time::timeout(Duration::from_secs(budget), &mut rx).await
+                            {
+                                if !nodes.is_empty() {
+                                    got_official = Some(nodes);
+                                }
+                            }
+                        }
+
+                        if got_official.is_none() {
+                            eng.log(
+                                "INFO",
+                                "Nodes",
+                                "官方源首轮未成功，30 秒后自动再次拉取官方源…",
+                            );
+                            tokio::time::sleep(Duration::from_secs(30)).await;
+                            eng.log("INFO", "Nodes", "正在再次拉取官方源…");
+                            if let Ok((_csv, nodes)) = feed.fetch_one(&official_url).await {
+                                if !nodes.is_empty() {
+                                    got_official = Some(nodes);
+                                }
+                            }
+                        }
+
+                        if let Some(nodes) = got_official {
+                            let off_cnt = nodes.len();
+                            match eng.apply_fetched_nodes(nodes, true, max_rows).await {
+                                Ok(new_total) => {
+                                    let now = now_ts();
+                                    let label =
+                                        format!("官方源 {} + 镜像（补拉合并去重）", off_cnt);
+                                    eng.write_scan_fields(
+                                        "fetched",
+                                        &label,
+                                        new_total,
+                                        now,
+                                        &format!("官方源已补拉合并进当前池（{new_total} 个节点）"),
+                                        true,
+                                    )
+                                    .await;
+                                    eng.log(
+                                        "INFO",
+                                        "Nodes",
+                                        &format!("官方源补拉成功：已与镜像合并去重，当前池 {new_total} 个节点"),
+                                    );
+                                }
+                                Err(e) => {
+                                    eng.log("WARNING", "Nodes", &format!("补拉合并写入失败: {e}"));
+                                }
+                            }
+                        } else {
+                            let cur_n = eng.nodes.read().await.len();
+                            let prev_ts = {
+                                let st = eng.scan_state.read().await;
+                                st.get("last_fetch_at")
+                                    .and_then(|v| v.as_f64())
+                                    .unwrap_or_else(now_ts)
+                            };
+                            let label = format!("{mirror_label}（官方源暂未获取成功）");
+                            eng.write_scan_fields(
+                                "fetched",
+                                &label,
+                                cur_n,
+                                prev_ts,
+                                "官方源暂未获取成功，继续使用镜像，稍后自动重试",
+                                false,
+                            )
+                            .await;
+                            eng.log(
+                                "WARNING",
+                                "Nodes",
+                                "官方源补拉及重试暂未成功，当前继续使用镜像节点；后台将自动再次优先拉取官方源",
+                            );
+                        }
+                    });
+                } else {
+                    self.official_backfill_busy.store(false, Ordering::SeqCst);
+                }
+            }
+
+            return Ok(format!(
+                "官方源响应较慢，已先用镜像更新 {total} 个节点，后台继续拉取官方源合并"
+            ));
+        }
+
+        // No network source available: offline fallback snapshot.
+        let (source, _csv, fetched) = feed.fetch_offline_fallback().await?;
+        let total = self.apply_fetched_nodes(fetched, false, max_rows).await?;
+        let now = now_ts();
+        self.write_scan_fields(
+            "fetched",
+            &source,
+            total,
+            now,
+            &format!("离线兜底：{source}"),
+            false,
+        )
+        .await;
+        Ok(format!("已使用{source}更新 {total} 个节点"))
     }
 
     fn slot_filter_specs(&self, s: &Settings) -> Vec<SlotFilterSpec> {
@@ -3038,7 +3406,17 @@ impl Engine {
                 json!({"code": cc, "name": zh, "count": cnt})
             })
             .collect();
-        let scan = self.scan_state.read().await.clone();
+        let mut scan = self.scan_state.read().await.clone();
+        if let Some(o) = scan.as_object_mut() {
+            o.insert(
+                "busy".to_string(),
+                json!(self.feed_busy.load(Ordering::SeqCst)),
+            );
+            o.insert(
+                "backfill_busy".to_string(),
+                json!(self.official_backfill_busy.load(Ordering::SeqCst)),
+            );
+        }
         let dns_info = self.outer.info_json().await;
         let main = self.main_view().await;
         drop(nodes);
@@ -3275,7 +3653,7 @@ mod probe_batch_tests {
 mod probe_cooldown_tests {
     use super::*;
 
-    fn mk_node(id: &str, score: i64, status: &str, age_secs: f64, now: f64) -> Node {
+    pub(super) fn mk_node(id: &str, score: i64, status: &str, age_secs: f64, now: f64) -> Node {
         Node {
             id: id.to_string(),
             country: "日本".to_string(),
@@ -3394,5 +3772,94 @@ mod socks5_export_tests {
             append_export_tag("socks5://127.0.0.1:7928", "US", "url"),
             "socks5://127.0.0.1:7928#US"
         );
+    }
+}
+
+#[cfg(test)]
+mod pool_merge_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn backfill_union_keeps_mirror_nodes_and_probe_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().join("data"), dir.path().join("config.toml"));
+        let mut settings = Settings::default();
+        settings.openvpn.binary = "missing-openvpn-for-test".to_string();
+        let eng = Engine::new(paths, settings, crate::logging::new_shared_log_buffer())
+            .await
+            .expect("engine init");
+
+        // Seed existing mirror pool: one mirror-only node (already available) and one shared id.
+        let mut m_only =
+            probe_cooldown_tests::mk_node("TH_1_1_1_1_443_tcp", 50, "available", 10.0, now_ts());
+        m_only.country = "泰国".to_string();
+        m_only.country_short = "TH".to_string();
+        m_only.ip = "1.1.1.1".to_string();
+        m_only.latency_ms = 321;
+        m_only.config_text = "client\nremote 1.1.1.1 443\n".to_string();
+        let mut shared_old =
+            probe_cooldown_tests::mk_node("JP_2_2_2_2_443_tcp", 60, "available", 20.0, now_ts());
+        shared_old.latency_ms = 222;
+        shared_old.config_text = "client\nremote 2.2.2.2 443\n".to_string();
+        {
+            let mut g = eng.nodes.write().await;
+            *g = vec![m_only, shared_old];
+        }
+
+        // Backfill brings official nodes: shared id (with updated config) + one new official-only node.
+        let mut off_shared =
+            probe_cooldown_tests::mk_node("JP_2_2_2_2_443_tcp", 90, "not_checked", 0.0, now_ts());
+        off_shared.config_text = "client\nremote 2.2.2.2 443\n# official version\n".to_string();
+        let mut off_new =
+            probe_cooldown_tests::mk_node("US_3_3_3_3_443_tcp", 80, "not_checked", 0.0, now_ts());
+        off_new.country = "美国".to_string();
+        off_new.country_short = "US".to_string();
+        off_new.ip = "3.3.3.3".to_string();
+        off_new.config_text = "client\nremote 3.3.3.3 443\n".to_string();
+
+        let total = eng
+            .apply_fetched_nodes(vec![off_shared, off_new], true, 300)
+            .await
+            .expect("union apply");
+        assert_eq!(
+            total, 3,
+            "union should contain mirror-only + shared + official-only"
+        );
+
+        let g = eng.nodes.read().await;
+        let m = g
+            .iter()
+            .find(|n| n.id == "TH_1_1_1_1_443_tcp")
+            .expect("mirror node retained");
+        assert_eq!(m.probe_status, "available");
+        assert_eq!(m.latency_ms, 321);
+        let sh = g
+            .iter()
+            .find(|n| n.id == "JP_2_2_2_2_443_tcp")
+            .expect("shared node");
+        assert_eq!(
+            sh.probe_status, "available",
+            "probe status carried over on backfill"
+        );
+        assert_eq!(sh.latency_ms, 222);
+        assert!(
+            sh.config_text.contains("# official version"),
+            "official config/metadata wins for shared id"
+        );
+        assert!(
+            g.iter().any(|n| n.id == "US_3_3_3_3_443_tcp"),
+            "official-only node added"
+        );
+        drop(g);
+
+        // Replace mode (non-union) replaces pool cleanly.
+        let mut only_off =
+            probe_cooldown_tests::mk_node("JP_4_4_4_4_443_tcp", 70, "not_checked", 0.0, now_ts());
+        only_off.config_text = "client\nremote 4.4.4.4 443\n".to_string();
+        let t2 = eng
+            .apply_fetched_nodes(vec![only_off], false, 300)
+            .await
+            .unwrap();
+        assert_eq!(t2, 1);
     }
 }

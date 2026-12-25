@@ -220,7 +220,7 @@ fn source_host_of(url: &str) -> String {
     host_port.split(':').next().unwrap_or(host_port).to_string()
 }
 
-fn short_source_name(url: &str) -> String {
+pub fn short_source_name(url: &str) -> String {
     let host = source_host_of(url).to_ascii_lowercase();
     match host.as_str() {
         "www.vpngate.net" | "vpngate.net" => "官方源".to_string(),
@@ -339,8 +339,15 @@ impl NodeFeed {
     }
 
     async fn fetch_merge(&self, dc: &[String]) -> Result<(String, String, Vec<Node>)> {
-        let targets: Vec<(usize, String)> = self
-            .urls
+        self.fetch_merge_urls(self.urls.clone(), dc).await
+    }
+
+    async fn fetch_merge_urls(
+        &self,
+        urls: Vec<String>,
+        dc: &[String],
+    ) -> Result<(String, String, Vec<Node>)> {
+        let targets: Vec<(usize, String)> = urls
             .iter()
             .enumerate()
             .filter(|(_, u)| u.starts_with("http://") || u.starts_with("https://"))
@@ -461,11 +468,74 @@ impl NodeFeed {
         );
         Ok((source_label, snapshot_csv, merged))
     }
+    pub fn official_urls(&self) -> Vec<String> {
+        self.urls
+            .iter()
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .filter(|u| {
+                let h = source_host_of(u).to_ascii_lowercase();
+                h == "vpngate.net" || h.ends_with(".vpngate.net")
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn other_urls(&self) -> Vec<String> {
+        self.urls
+            .iter()
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .filter(|u| {
+                let h = source_host_of(u).to_ascii_lowercase();
+                !(h == "vpngate.net" || h.ends_with(".vpngate.net"))
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn max_rows_limit(&self) -> usize {
+        self.max_scan_rows
+    }
+
+    pub fn fetch_timeout_budget(&self) -> u64 {
+        self.fetch_timeout_secs.max(10)
+    }
+
+    /// Fetch and validate a single URL using this feed's HTTP client, DNS64/NAT64 resolver and curl fallback.
+    pub async fn fetch_one(&self, url: &str) -> Result<(String, Vec<Node>)> {
+        let dc = self.discovery_countries.read().await.clone();
+        let per_source_cap: usize = if self.max_scan_rows > 0 {
+            self.max_scan_rows
+                .saturating_mul(4)
+                .clamp(self.max_scan_rows, 5000)
+        } else {
+            5000
+        };
+        let res = fetch_one_source(
+            &self.http,
+            url,
+            per_source_cap,
+            &dc,
+            self.fetch_timeout_secs.max(10),
+        )
+        .await?;
+        let _ = atomic_write(&self.snapshot_path, res.0.as_bytes(), 0o600);
+        Ok(res)
+    }
+
+    pub async fn fetch_offline_fallback(&self) -> Result<(String, String, Vec<Node>)> {
+        let dc = self.discovery_countries.read().await.clone();
+        self.offline_fallback(&dc, vec!["network sources unavailable".to_string()])
+    }
+
+    pub async fn fetch_urls_merge(&self, urls: Vec<String>) -> Result<(String, String, Vec<Node>)> {
+        let dc = self.discovery_countries.read().await.clone();
+        self.fetch_merge_urls(urls, &dc).await
+    }
 }
 
 /// Merge per-source node lists into a union deduplicated by Node.id using fair round-robin ordering.
 /// Sources are visited in the given order (URL priority for duplicate metadata); max_rows == 0 means unlimited.
-fn merge_source_nodes(lists: &[Vec<Node>], max_rows: usize) -> Vec<Node> {
+pub fn merge_source_nodes(lists: &[Vec<Node>], max_rows: usize) -> Vec<Node> {
     let mut cursors = vec![0usize; lists.len()];
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
@@ -703,6 +773,27 @@ mod tests {
         feed.fetch_mode = mode.to_string();
         feed.merge_window_secs = merge_window_secs;
         (dir, feed)
+    }
+
+    #[test]
+    fn official_and_mirror_urls_split_correctly() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let feed = NodeFeed::new(
+            client,
+            vec![
+                "https://www.vpngate.net/api/iphone/".to_string(),
+                "https://openmili.github.io/aimili-vpngate/vpngate.csv".to_string(),
+                "not-a-url".to_string(),
+            ],
+            dir.path().join("snap.csv"),
+            25,
+            300,
+            None,
+        );
+        assert_eq!(feed.official_urls().len(), 1);
+        assert_eq!(feed.other_urls().len(), 1);
+        assert!(feed.official_urls()[0].contains("vpngate.net"));
     }
 
     #[test]

@@ -458,7 +458,10 @@ async fn h_nodes(
 
 async fn h_refresh_nodes(State(st): State<ApiState>) -> Response {
     match st.engine.refresh_nodes().await {
-        Ok(msg) => Json(json!({"ok": true, "message": msg})).into_response(),
+        Ok(msg) => {
+            let scan = st.engine.scan_state.read().await.clone();
+            Json(json!({"ok": true, "message": msg, "scan": scan})).into_response()
+        }
         Err(e) => Json(json!({"ok": false, "error": e.to_string()})).into_response(),
     }
 }

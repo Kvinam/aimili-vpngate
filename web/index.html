@@ -379,6 +379,8 @@ main { max-width: var(--page-max-width); margin: 0 auto; padding: 32px 24px 64px
 .btn.green:hover { background: #d1fae5; border-color: #6ee7b7; color: #065f46; }
 .btn.red { background: var(--red-soft); border-color: #fecaca; color: var(--red); }
 .btn.red:hover { background: #fee2e2; border-color: #fca5a5; color: #991b1b; }
+.btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.btn:disabled:hover { transform: none !important; }
 .btn.sm { padding: 4px 10px; font-size: var(--text-label); border-radius: var(--radius-buttons); }
 .btn.fav-on { color: var(--amber); border-color: var(--amber-soft-border); background: var(--amber-soft); }
 .btn.fav-on:hover { color: #92400e; }
@@ -679,7 +681,7 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
       <span class="badge b-purple" id="net-badge">检测网络中…</span>
     </div>
     <div class="toolbar header-toolbar">
-      <button class="btn rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" title="重新拉取 VPNGate 节点列表" onclick="refreshNodes()"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>刷新节点</button>
+      <button class="btn rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" id="btn-refresh-nodes" title="重新拉取节点源：优先官方源，慢时先用镜像再补拉官方合并" onclick="manualRefreshNodes()"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg><span id="btn-refresh-label">刷新节点</span></button>
       <button class="btn rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" title="后台完整检测优先的 20 个候选节点" onclick="testBatch(20)"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg>检测前 20</button>
       <button class="btn green rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" title="多出口自检（含真实 SOCKS 出口检测）" onclick="runSelfcheck()"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>自检</button>
       <button class="btn primary rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" title="导出 3x-ui / Xray 多出口出站配置" onclick="show3xui()"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>3x-ui 导出</button>
@@ -939,9 +941,9 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
             <option value="race">race · 并发竞速（最快单源）</option>
           </select>
         </div>
-        <div class="field"><label for="net-merge-window">合并等待窗口（秒，3–60）</label>
+        <div class="field"><label for="net-merge-window">官方源优先等待窗口（秒，3–60）</label>
           <input class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="net-merge-window" type="number" min="3" max="60" step="1">
-          <div class="small-note" style="margin-top:4px;font-size:11px">至少 1 个源成功后，最多再等这么久等其他源；默认 20</div>
+          <div class="small-note" style="margin-top:4px;font-size:11px">merge 模式先等官方源最多这么久；超时先用镜像更新列表，后台继续拉官方源合并（默认 10）</div>
         </div>
         <div class="field"><label for="net-max-scan-rows">节点池上限</label>
           <input class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="net-max-scan-rows" type="number" min="20" max="5000" step="10">
@@ -1014,7 +1016,7 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
 <script>
 const state = {
   summary: null, nodes: [], page: 1, pageSize: 50, lastSlotKeys: '',
-  modalText: '', dirty: new Set(), pageSizeExplicit: false, socks5ExportText: '', s5Timer: null
+  modalText: '', dirty: new Set(), pageSizeExplicit: false, socks5ExportText: '', s5Timer: null, manualFeedBusy: false, feedManualBackfill: false
 };
 let pageNum = 1;
 const $ = id => document.getElementById(id);
@@ -1151,6 +1153,18 @@ async function refreshSummary() {
     if (!d || d.auth_required) return;
     $('logout-btn').style.display = '';
     state.summary = d;
+    updateRefreshNodesBtn();
+    if (state.feedManualBackfill) {
+      const sc = d.scan || {};
+      const stillBf = sc.phase === 'backfilling' || sc.backfill_busy || sc.busy;
+      if (!stillBf) {
+        state.feedManualBackfill = false;
+        if (sc.source && sc.source.indexOf('补拉合并') !== -1) {
+          const tot = (d.node_stats && d.node_stats.total != null) ? d.node_stats.total : '';
+          toast('官方源已补拉合并进节点池，当前共 ' + tot + ' 个节点');
+        }
+      }
+    }
     renderHeaderAndMain(d);
     renderSlots(d.exit_slots);
     renderRoutingForm(d.routing);
@@ -1272,7 +1286,7 @@ function renderNetwork(d) {
   setValIfClean('net-probe-workers', ov.probe_workers || 4);
   setValIfClean('net-api-urls', Array.isArray(s.api_urls) ? s.api_urls.join('\n') : '');
   setValIfClean('net-fetch-mode', s.fetch_mode || 'merge');
-  setValIfClean('net-merge-window', s.api_merge_window_secs != null ? s.api_merge_window_secs : 15);
+  setValIfClean('net-merge-window', s.api_merge_window_secs != null ? s.api_merge_window_secs : 10);
   setValIfClean('net-max-scan-rows', s.max_scan_rows != null ? s.max_scan_rows : 300);
   const fmb = $('feed-mode-badge');
   if (fmb) fmb.textContent = (s.fetch_mode || 'merge') === 'race' ? '竞速模式' : '多源合并';
@@ -1294,6 +1308,47 @@ function fillChip(id, val) {
   const el = $(id);
   el.value = val;
   state.dirty.delete(id);
+}
+function updateRefreshNodesBtn() {
+  const btn = $('btn-refresh-nodes');
+  if (!btn) return;
+  const scan = (state.summary && state.summary.scan) || {};
+  const busy = !!state.manualFeedBusy || !!scan.busy;
+  btn.disabled = busy;
+  const lbl = $('btn-refresh-label');
+  if (lbl) lbl.textContent = busy ? '拉取中…' : '刷新节点';
+}
+async function manualRefreshNodes() {
+  if (state.manualFeedBusy) { toast('节点拉取正在进行中，请稍候…'); return; }
+  state.manualFeedBusy = true;
+  updateRefreshNodesBtn();
+  toast('已开始拉取节点源（优先官方源，镜像补充合并）…');
+  try {
+    const r = await api('/api/refresh_nodes', {});
+    state.manualFeedBusy = false;
+    updateRefreshNodesBtn();
+    await refreshSummary();
+    await refreshNodes();
+    if (r && r.ok) {
+      const sc = r.scan || {};
+      const src = sc.source || '';
+      const tot = state.summary && state.summary.node_stats ? state.summary.node_stats.total : '';
+      if (sc.phase === 'backfilling' || src.indexOf('兜底') !== -1) {
+        state.feedManualBackfill = true;
+        toast('官方源响应较慢，已先用镜像更新（' + tot + ' 个），后台补拉官方源合并');
+      } else if (r.message && r.message.indexOf('正在进行中') !== -1) {
+        toast('节点拉取正在进行中，完成后列表会自动更新');
+      } else {
+        toast('节点列表已刷新：' + tot + ' 个节点（' + (src || '最新来源') + '）');
+      }
+    } else {
+      toast((r && (r.error || r.message)) || '刷新节点失败', true);
+    }
+  } catch (e) {
+    state.manualFeedBusy = false;
+    updateRefreshNodesBtn();
+    toast('刷新节点请求失败，请检查网络或服务状态', true);
+  }
 }
 async function refreshNodes() {
   try {
@@ -1570,7 +1625,9 @@ function renderScanInfoLine(d) {
   const ns = (d && d.node_stats) || {};
   const parts = [];
   const ts = Number(sc.last_fetch_at || 0);
-  if (ts > 0) {
+  if (sc.busy && ts === 0) {
+    parts.push('节点源拉取中…');
+  } else if (ts > 0) {
     const dt = new Date(ts * 1000);
     const p2 = x => String(x).padStart(2, '0');
     parts.push('上次更新 ' + p2(dt.getHours()) + ':' + p2(dt.getMinutes()) + ':' + p2(dt.getSeconds()));
@@ -1579,7 +1636,15 @@ function renderScanInfoLine(d) {
   }
   const total = (ns.total != null) ? Number(ns.total) : Number(sc.node_count || 0);
   parts.push('当前池 ' + total + ' 个节点');
+  if (sc.busy) {
+    parts.push('正在拉取节点源（优先官方）…');
+    $('scan-info').textContent = parts.join(' · ');
+    return;
+  }
   if (sc.source) parts.push('来源：' + sc.source);
+  if (sc.phase === 'backfilling' || sc.backfill_busy) {
+    parts.push('后台补拉官方源合并中…');
+  }
   const testing = Number(ns.testing || 0), queued = Number(ns.queued || 0), notChecked = Number(ns.not_checked || 0);
   if (testing + queued > 0) {
     let s = '正在检测 ' + testing + ' 个';
