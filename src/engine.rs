@@ -213,6 +213,34 @@ pub fn socks5_url(host: &str, port: u16, auth: Option<&(String, String)>) -> Str
     }
 }
 
+fn export_tag_text(zh_name: &str, cc: &str, slot: Option<u32>, lang: &str) -> String {
+    let zh_clean = zh_name.trim();
+    let cc_clean = cc.trim().to_ascii_uppercase();
+    if lang == "code" {
+        return match slot {
+            Some(i) => format!("{}-{i}", if cc_clean.is_empty() { "XX" } else { &cc_clean }),
+            None => {
+                if cc_clean.is_empty() {
+                    "MAIN".to_string()
+                } else {
+                    cc_clean
+                }
+            }
+        };
+    }
+    let base = if !zh_clean.is_empty() {
+        crate::country::translate_country(zh_clean)
+    } else if !cc_clean.is_empty() {
+        crate::country::translate_country(&cc_clean)
+    } else {
+        "未知".to_string()
+    };
+    match slot {
+        Some(i) => format!("{base}-{i}"),
+        None => base,
+    }
+}
+
 /// Format a SOCKS5 endpoint in one of three export formats:
 /// "url" = socks5://[user:pass@]host:port, "hostport" = host:port, "ipauth" = host:port:user:pass.
 pub fn format_socks5_endpoint(
@@ -2862,6 +2890,10 @@ impl Engine {
             .get("include_cc")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
+        let tag_lang = payload
+            .get("tag_lang")
+            .and_then(|v| v.as_str())
+            .unwrap_or("zh");
 
         let raw_override = payload
             .get("host_override")
@@ -2917,11 +2949,13 @@ impl Engine {
                     .unwrap_or("")
                     .trim()
                     .to_ascii_uppercase();
-                let tag = if cc_raw.is_empty() {
-                    "MAIN".to_string()
+                let zh_raw = m.get("country").and_then(|v| v.as_str()).unwrap_or("");
+                let zh_name = crate::country::translate_country(if zh_raw.trim().is_empty() {
+                    cc_raw.as_str()
                 } else {
-                    cc_raw.clone()
-                };
+                    zh_raw
+                });
+                let tag = export_tag_text(&zh_name, &cc_raw, None, tag_lang);
                 let port = s.proxy.main_port;
                 let default_host = s.proxy.main_host.as_str();
                 let eff_host = if host_override.is_empty() {
@@ -2939,7 +2973,7 @@ impl Engine {
                 lines.push(val.clone());
                 items.push(json!({
                     "kind": "main", "slot": Value::Null, "label": "主代理", "host": eff_host, "port": port,
-                    "country": m.get("country").and_then(|v| v.as_str()).unwrap_or(""), "country_short": cc_raw,
+                    "country": zh_name, "country_short": cc_raw,
                     "tag": tag, "exit_ip": m.get("exit_ip").and_then(|v| v.as_str()).unwrap_or(""),
                     "status": st_status, "egress_ok": eg_ok, "paused": false, "value": val
                 }));
@@ -2973,12 +3007,12 @@ impl Engine {
             if !pass_filter(&st_status, eg_ok, paused) {
                 continue;
             }
-            let cc_prefix = if cc_raw.is_empty() {
-                "XX"
-            } else {
+            let zh_name = crate::country::translate_country(if country.trim().is_empty() {
                 cc_raw.as_str()
-            };
-            let tag = format!("{cc_prefix}-{i}");
+            } else {
+                country.as_str()
+            });
+            let tag = export_tag_text(&zh_name, &cc_raw, Some(*i), tag_lang);
             let port = s.proxy.slot_port(*i);
             let default_host = s.proxy.slot_host.as_str();
             let eff_host = if host_override.is_empty() {
@@ -2995,7 +3029,7 @@ impl Engine {
             lines.push(val.clone());
             items.push(json!({
                 "kind": "slot", "slot": i, "label": format!("槽位 #{i}"), "host": eff_host, "port": port,
-                "country": country, "country_short": cc_raw, "tag": tag, "exit_ip": exit_ip,
+                "country": zh_name, "country_short": cc_raw, "tag": tag, "exit_ip": exit_ip,
                 "status": st_status, "egress_ok": eg_ok, "paused": paused, "value": val
             }));
         }
@@ -3007,6 +3041,7 @@ impl Engine {
             "items": items,
             "proxy_auth_enabled": auth.is_some(),
             "include_cc": include_cc,
+            "tag_lang": tag_lang,
             "format": format,
         })
     }
@@ -3827,7 +3862,7 @@ mod probe_cooldown_tests {
 
 #[cfg(test)]
 mod socks5_export_tests {
-    use super::{append_export_tag, format_socks5_endpoint};
+    use super::{append_export_tag, export_tag_text, format_socks5_endpoint};
 
     #[test]
     fn format_socks5_endpoint_variants() {
@@ -3879,6 +3914,32 @@ mod socks5_export_tests {
         assert_eq!(
             append_export_tag("socks5://127.0.0.1:7928", "US", "url"),
             "socks5://127.0.0.1:7928#US"
+        );
+    }
+
+    #[test]
+    fn chinese_country_export_tags_default_and_code_option() {
+        assert_eq!(export_tag_text("美国", "US", None, "zh"), "美国");
+        assert_eq!(export_tag_text("泰国", "TH", Some(0), "zh"), "泰国-0");
+        assert_eq!(export_tag_text("", "JP", Some(2), "zh"), "日本-2");
+        assert_eq!(export_tag_text("Jordan", "JO", Some(1), "zh"), "约旦-1");
+        assert_eq!(export_tag_text("美国", "US", None, "code"), "US");
+        assert_eq!(export_tag_text("泰国", "TH", Some(0), "code"), "TH-0");
+        assert_eq!(
+            append_export_tag(
+                "socks5://127.0.0.1:17928",
+                &export_tag_text("泰国", "TH", Some(0), "zh"),
+                "url"
+            ),
+            "socks5://127.0.0.1:17928#泰国-0"
+        );
+        assert_eq!(
+            append_export_tag(
+                "127.0.0.1:17928",
+                &export_tag_text("泰国", "TH", Some(0), "zh"),
+                "hostport"
+            ),
+            "127.0.0.1:17928 #泰国-0"
         );
     }
 }
