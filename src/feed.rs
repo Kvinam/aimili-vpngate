@@ -215,6 +215,10 @@ pub struct NodeFeed {
     pub max_scan_rows: usize,
     pub discovery_countries: std::sync::Arc<tokio::sync::RwLock<Vec<String>>>,
     pub bundled_mirror: Option<String>,
+    /// "merge" = union deduplicated nodes from all sources within merge window; "race" = first valid source wins.
+    pub fetch_mode: String,
+    /// Once at least one source succeeded, max seconds to keep waiting for other sources in merge mode.
+    pub merge_window_secs: u64,
 }
 
 impl NodeFeed {
@@ -234,11 +238,39 @@ impl NodeFeed {
             max_scan_rows,
             discovery_countries: std::sync::Arc::new(tokio::sync::RwLock::new(Vec::new())),
             bundled_mirror,
+            fetch_mode: "merge".to_string(),
+            merge_window_secs: 15,
         }
     }
 
     pub async fn fetch_best_csv(&self) -> Result<(String, String, Vec<Node>)> {
         let dc = self.discovery_countries.read().await.clone();
+        if self.fetch_mode.trim() == "race" {
+            self.fetch_race(&dc).await
+        } else {
+            self.fetch_merge(&dc).await
+        }
+    }
+
+    fn offline_fallback(
+        &self,
+        dc: &[String],
+        errors: Vec<String>,
+    ) -> Result<(String, String, Vec<Node>)> {
+        if let Ok(local_csv) = std::fs::read_to_string(&self.snapshot_path) {
+            if let Ok((nodes, _)) = valid_snapshot_rows(&local_csv, self.max_scan_rows, dc) {
+                return Ok(("local_cache_snapshot".to_string(), local_csv, nodes));
+            }
+        }
+        if let Some(bundled) = &self.bundled_mirror {
+            if let Ok((nodes, _)) = valid_snapshot_rows(bundled, self.max_scan_rows, dc) {
+                return Ok(("bundled_mirror".to_string(), bundled.clone(), nodes));
+            }
+        }
+        bail!("all node sources failed: {}", errors.join(" | "))
+    }
+
+    async fn fetch_race(&self, dc: &[String]) -> Result<(String, String, Vec<Node>)> {
         let max_rows = self.max_scan_rows;
         let mut set = JoinSet::new();
         for (idx, url) in self
@@ -249,7 +281,7 @@ impl NodeFeed {
             .enumerate()
         {
             let client = self.http.clone();
-            let dc_c = dc.clone();
+            let dc_c = dc.to_vec();
             set.spawn(async move {
                 let res = fetch_one_source(&client, &url, max_rows, &dc_c).await;
                 (idx, url, res)
@@ -269,19 +301,147 @@ impl NodeFeed {
                 ));
             }
         }
-        // All network sources failed: try local snapshot cache, then bundled mirror.
-        if let Ok(local_csv) = std::fs::read_to_string(&self.snapshot_path) {
-            if let Ok((nodes, _)) = valid_snapshot_rows(&local_csv, self.max_scan_rows, &dc) {
-                return Ok(("local_cache_snapshot".to_string(), local_csv, nodes));
-            }
-        }
-        if let Some(bundled) = &self.bundled_mirror {
-            if let Ok((nodes, _)) = valid_snapshot_rows(bundled, self.max_scan_rows, &dc) {
-                return Ok(("bundled_mirror".to_string(), bundled.clone(), nodes));
-            }
-        }
-        bail!("all node sources failed: {}", errors.join(" | "))
+        self.offline_fallback(dc, errors)
     }
+
+    async fn fetch_merge(&self, dc: &[String]) -> Result<(String, String, Vec<Node>)> {
+        let targets: Vec<(usize, String)> = self
+            .urls
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| u.starts_with("http://") || u.starts_with("https://"))
+            .map(|(i, u)| (i, u.clone()))
+            .collect();
+        if targets.is_empty() {
+            return self.offline_fallback(dc, vec!["no http(s) api_urls configured".to_string()]);
+        }
+        let total_tasks = targets.len();
+        // Parse more candidates per source than max_scan_rows so cross-source overlap cannot starve the union.
+        let per_source_cap: usize = if self.max_scan_rows > 0 {
+            self.max_scan_rows
+                .saturating_mul(4)
+                .clamp(self.max_scan_rows, 5000)
+        } else {
+            5000
+        };
+        let mut set = JoinSet::new();
+        for (idx, url) in targets.iter().cloned() {
+            let client = self.http.clone();
+            let dc_c = dc.to_vec();
+            set.spawn(async move {
+                let res = fetch_one_source(&client, &url, per_source_cap, &dc_c).await;
+                (idx, url, res)
+            });
+        }
+
+        let mut ok_results: Vec<(usize, String, String, Vec<Node>)> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let mut finished_tasks = 0usize;
+        let start = tokio::time::Instant::now();
+        let merge_window = Duration::from_secs(self.merge_window_secs.clamp(3, 60));
+        let hard_deadline =
+            start + Duration::from_secs(self.fetch_timeout_secs.clamp(5, 120).saturating_add(5));
+
+        while finished_tasks < total_tasks {
+            let now = tokio::time::Instant::now();
+            if now >= hard_deadline {
+                break;
+            }
+            let mut wait_dur = hard_deadline - now;
+            if !ok_results.is_empty() {
+                let elapsed = now - start;
+                if elapsed >= merge_window {
+                    break;
+                }
+                let rem_window = merge_window - elapsed;
+                if rem_window < wait_dur {
+                    wait_dur = rem_window;
+                }
+            }
+            tokio::select! {
+                joined = set.join_next() => {
+                    match joined {
+                        Some(Ok((idx, url, Ok((csv_text, nodes))))) => {
+                            ok_results.push((idx, url, csv_text, nodes));
+                            finished_tasks += 1;
+                        }
+                        Some(Ok((_idx, url, Err(e)))) => {
+                            errors.push(format!(
+                                "{url}: {}",
+                                e.to_string().chars().take(160).collect::<String>()
+                            ));
+                            finished_tasks += 1;
+                        }
+                        Some(Err(e)) => {
+                            errors.push(format!("fetch task join error: {e}"));
+                            finished_tasks += 1;
+                        }
+                        None => break,
+                    }
+                }
+                _ = tokio::time::sleep(wait_dur) => {
+                    break;
+                }
+            }
+        }
+        set.abort_all();
+
+        if ok_results.is_empty() {
+            return self.offline_fallback(dc, errors);
+        }
+        // Preserve URL list priority so url[0] (official by default) supplies snapshot CSV and shared node metadata.
+        ok_results.sort_by_key(|r| r.0);
+
+        let source_label = if ok_results.len() == 1 {
+            format!("url[{}]: {}", ok_results[0].0, ok_results[0].1)
+        } else {
+            let parts: Vec<String> = ok_results
+                .iter()
+                .map(|(idx, _, _, nodes)| format!("url[{idx}]({})", nodes.len()))
+                .collect();
+            format!("多源合并[{}]", parts.join("+"))
+        };
+        // Store a genuine VPNGate CSV snapshot (highest-priority successful source) for offline fallback.
+        let snapshot_csv = ok_results[0].2.clone();
+        let _ = atomic_write(&self.snapshot_path, snapshot_csv.as_bytes(), 0o600);
+        let lists: Vec<Vec<Node>> = ok_results
+            .into_iter()
+            .map(|(_, _, _, nodes)| nodes)
+            .collect();
+        let merged = merge_source_nodes(&lists, self.max_scan_rows);
+        Ok((source_label, snapshot_csv, merged))
+    }
+}
+
+/// Merge per-source node lists into a union deduplicated by Node.id using fair round-robin ordering.
+/// Sources are visited in the given order (URL priority for duplicate metadata); max_rows == 0 means unlimited.
+fn merge_source_nodes(lists: &[Vec<Node>], max_rows: usize) -> Vec<Node> {
+    let mut cursors = vec![0usize; lists.len()];
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    loop {
+        let mut progressed = false;
+        for i in 0..lists.len() {
+            while cursors[i] < lists[i].len() && seen.contains(&lists[i][cursors[i]].id) {
+                cursors[i] += 1;
+            }
+            if cursors[i] >= lists[i].len() {
+                continue;
+            }
+            if max_rows > 0 && out.len() >= max_rows {
+                return out;
+            }
+            let node = lists[i][cursors[i]].clone();
+            seen.insert(node.id.clone());
+            out.push(node);
+            cursors[i] += 1;
+            progressed = true;
+        }
+        if !progressed {
+            break;
+        }
+    }
+    out
 }
 
 async fn fetch_one_source(
@@ -317,3 +477,269 @@ pub fn write_node_config_file(configs_dir: &std::path::Path, node: &Node) -> Res
 
 #[allow(dead_code)]
 fn _unused_time_helper(_: Duration) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn make_csv(specs: &[(&str, u16, &str, &str)]) -> String {
+        let mut out = String::from(
+            "* VPNGate public relay server list test snapshot\n\
+             #HostName,IP,Score,Ping,Speed,CountryLong,CountryShort,NumVpnSessions,Uptime,TotalUsers,TotalTraffic,LogType,Operator,Message,OpenVPN_ConfigData_Base64\n",
+        );
+        let cert_body = "A".repeat(2000);
+        for (ip, port, proto, host) in specs {
+            let cfg = format!(
+                "client\ndev tun\nproto {proto}\nremote {ip} {port}\n<ca>\n-----BEGIN CERTIFICATE-----\n{cert_body}\n-----END CERTIFICATE-----\n</ca>\n"
+            );
+            let b64 = base64::engine::general_purpose::STANDARD.encode(cfg.as_bytes());
+            out.push_str(&format!(
+                "{host},{ip},1000000,10,10000000,Japan,JP,1,3600,1,1024,2,,,{b64}\n"
+            ));
+        }
+        assert!(out.len() > 1024, "test csv must exceed 1024-byte minimum");
+        out
+    }
+
+    fn parse_ok(csv: &str) -> Vec<Node> {
+        let (nodes, _) = valid_snapshot_rows(csv, 5000, &[]).expect("valid test csv");
+        nodes
+    }
+
+    async fn spawn_csv_server(body: String, delay_ms: u64, status_ok: bool) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let body_c = body.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let mut total = 0usize;
+                    loop {
+                        match tokio::time::timeout(
+                            Duration::from_millis(2000),
+                            sock.read(&mut buf[total..]),
+                        )
+                        .await
+                        {
+                            Ok(Ok(0)) | Err(_) => break,
+                            Ok(Ok(n)) => {
+                                total += n;
+                                if buf[..total].windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                                if total >= buf.len() {
+                                    break;
+                                }
+                            }
+                            Ok(Err(_)) => break,
+                        }
+                    }
+                    if delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                    let status = if status_ok {
+                        "200 OK"
+                    } else {
+                        "500 Internal Server Error"
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: text/csv\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body_c.len(),
+                        body_c
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        format!("http://{addr}/vpngate.csv")
+    }
+
+    fn make_feed(
+        urls: Vec<String>,
+        mode: &str,
+        merge_window_secs: u64,
+        fetch_timeout_secs: u64,
+    ) -> (tempfile::TempDir, NodeFeed) {
+        let dir = tempfile::tempdir().unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(fetch_timeout_secs))
+            .build()
+            .unwrap();
+        let mut feed = NodeFeed::new(
+            client,
+            urls,
+            dir.path().join("vpn_cache.csv"),
+            fetch_timeout_secs,
+            300,
+            None,
+        );
+        feed.fetch_mode = mode.to_string();
+        feed.merge_window_secs = merge_window_secs;
+        (dir, feed)
+    }
+
+    #[test]
+    fn merge_union_dedups_and_truncates_fairly() {
+        let csv_a = make_csv(&[
+            ("10.1.0.1", 443, "tcp", "hg-a1.opengw.net"),
+            ("10.1.0.2", 443, "tcp", "hg-a2.opengw.net"),
+            ("10.9.0.9", 443, "tcp", "hg-shared.opengw.net"),
+        ]);
+        let csv_b = make_csv(&[
+            ("10.2.0.1", 443, "tcp", "hg-b1.opengw.net"),
+            ("10.2.0.2", 443, "tcp", "hg-b2.opengw.net"),
+            ("10.9.0.9", 443, "tcp", "hg-shared.opengw.net"),
+        ]);
+        let a = parse_ok(&csv_a);
+        let b = parse_ok(&csv_b);
+
+        let union = merge_source_nodes(&[a.clone(), b.clone()], 0);
+        assert_eq!(union.len(), 5);
+        let ids: Vec<&str> = union.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                a[0].id.as_str(),
+                b[0].id.as_str(),
+                a[1].id.as_str(),
+                b[1].id.as_str(),
+                a[2].id.as_str()
+            ]
+        );
+
+        // Fair round-robin truncation: each source contributes equally instead of source 0 filling all slots.
+        let capped = merge_source_nodes(&[a, b], 4);
+        assert_eq!(capped.len(), 4);
+        assert_eq!(
+            capped.iter().filter(|n| n.ip.starts_with("10.1.")).count(),
+            2
+        );
+        assert_eq!(
+            capped.iter().filter(|n| n.ip.starts_with("10.2.")).count(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_mode_combines_sources_and_cuts_off_hanging_source() {
+        let csv_a = make_csv(&[
+            ("10.11.0.1", 443, "tcp", "hg-1.opengw.net"),
+            ("10.11.0.2", 443, "tcp", "hg-2.opengw.net"),
+            ("10.11.0.9", 443, "tcp", "hg-9.opengw.net"),
+        ]);
+        let csv_b = make_csv(&[
+            ("10.22.0.1", 443, "tcp", "hg-3.opengw.net"),
+            ("10.22.0.2", 443, "tcp", "hg-4.opengw.net"),
+            ("10.11.0.9", 443, "tcp", "hg-9.opengw.net"),
+        ]);
+        let csv_c = make_csv(&[
+            ("10.99.0.1", 443, "tcp", "hg-slow1.opengw.net"),
+            ("10.99.0.2", 443, "tcp", "hg-slow2.opengw.net"),
+            ("10.99.0.3", 443, "tcp", "hg-slow3.opengw.net"),
+        ]);
+        let url_a = spawn_csv_server(csv_a.clone(), 60, true).await;
+        let url_b = spawn_csv_server(csv_b, 200, true).await;
+        let url_c = spawn_csv_server(csv_c, 8000, true).await;
+
+        let (dir, feed) = make_feed(vec![url_a.clone(), url_b, url_c], "merge", 3, 12);
+        let t0 = tokio::time::Instant::now();
+        let (source, snap_csv, nodes) = feed.fetch_best_csv().await.expect("merge fetch ok");
+        let elapsed = t0.elapsed();
+
+        assert!(
+            source.starts_with("多源合并["),
+            "unexpected source label: {source}"
+        );
+        assert!(
+            source.contains("url[0](3)") && source.contains("url[1](3)"),
+            "label: {source}"
+        );
+        assert!(
+            !source.contains("url[2]"),
+            "slow source must be cut off: {source}"
+        );
+        let ips: BTreeSet<&str> = nodes.iter().map(|n| n.ip.as_str()).collect();
+        assert_eq!(ips.len(), 5, "expected 5 unique union nodes, got {ips:?}");
+        assert!(
+            !ips.contains("10.99.0.1"),
+            "slow source node leaked into merge"
+        );
+        assert_eq!(
+            snap_csv, csv_a,
+            "snapshot should be highest-priority successful source csv"
+        );
+        let on_disk = std::fs::read_to_string(dir.path().join("vpn_cache.csv")).unwrap();
+        assert_eq!(on_disk, csv_a);
+        assert!(
+            elapsed >= Duration::from_secs(3),
+            "should respect merge window: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(7),
+            "must cut off slow source before 8s: {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_mode_waits_beyond_window_when_nothing_succeeded_yet() {
+        let csv_b = make_csv(&[
+            ("10.33.0.1", 443, "tcp", "hg-b1.opengw.net"),
+            ("10.33.0.2", 443, "tcp", "hg-b2.opengw.net"),
+            ("10.33.0.3", 443, "tcp", "hg-b3.opengw.net"),
+            ("10.33.0.4", 443, "tcp", "hg-b4.opengw.net"),
+        ]);
+        let url_a = spawn_csv_server("too small".to_string(), 20, true).await;
+        let url_b = spawn_csv_server(csv_b, 4000, true).await;
+
+        let (_dir, feed) = make_feed(vec![url_a, url_b.clone()], "merge", 3, 15);
+        let t0 = tokio::time::Instant::now();
+        let (source, _csv, nodes) = feed
+            .fetch_best_csv()
+            .await
+            .expect("slow source should still succeed");
+        let elapsed = t0.elapsed();
+        assert_eq!(nodes.len(), 4);
+        assert_eq!(source, format!("url[1]: {url_b}"));
+        assert!(
+            elapsed >= Duration::from_millis(3500),
+            "should keep waiting while zero successes: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "returned too late: {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn race_mode_still_picks_fastest_source() {
+        let csv_a = make_csv(&[
+            ("10.44.0.1", 443, "tcp", "hg-a1.opengw.net"),
+            ("10.44.0.2", 443, "tcp", "hg-a2.opengw.net"),
+            ("10.44.0.3", 443, "tcp", "hg-a3.opengw.net"),
+        ]);
+        let csv_b = make_csv(&[
+            ("10.55.0.1", 443, "tcp", "hg-b1.opengw.net"),
+            ("10.55.0.2", 443, "tcp", "hg-b2.opengw.net"),
+            ("10.55.0.3", 443, "tcp", "hg-b3.opengw.net"),
+            ("10.55.0.4", 443, "tcp", "hg-b4.opengw.net"),
+        ]);
+        let url_a = spawn_csv_server(csv_a, 50, true).await;
+        let url_b = spawn_csv_server(csv_b, 2000, true).await;
+        let (_dir, feed) = make_feed(vec![url_a.clone(), url_b], "race", 15, 10);
+        let t0 = tokio::time::Instant::now();
+        let (source, _csv, nodes) = feed.fetch_best_csv().await.expect("race fetch ok");
+        assert!(
+            t0.elapsed() < Duration::from_millis(1200),
+            "race mode must return fast winner immediately"
+        );
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(source, format!("url[0]: {url_a}"));
+    }
+}

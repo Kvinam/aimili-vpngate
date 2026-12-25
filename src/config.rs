@@ -202,6 +202,10 @@ pub struct NetworkSettings {
     /// Optional manual DNS64 IPv6 resolver IPs.
     pub dns64_servers: Vec<String>,
     pub api_urls: Vec<String>,
+    /// merge = fetch sources concurrently and union deduplicated nodes; race = first valid source wins.
+    pub fetch_mode: String,
+    /// Once at least one source succeeded, max seconds to keep waiting for other sources in merge mode.
+    pub api_merge_window_secs: u64,
     pub api_fetch_timeout_secs: u64,
     pub max_scan_rows: usize,
     pub fetch_interval_secs: u64,
@@ -217,9 +221,9 @@ impl Default for NetworkSettings {
             api_urls: vec![
                 "https://www.vpngate.net/api/iphone/".to_string(),
                 "https://openmili.github.io/aimili-vpngate/vpngate.csv".to_string(),
-                "https://raw.githubusercontent.com/OpenMili/aimili-vpngate/main/mirror/vpngate.csv"
-                    .to_string(),
             ],
+            fetch_mode: "merge".to_string(),
+            api_merge_window_secs: 15,
             api_fetch_timeout_secs: 25,
             max_scan_rows: 300,
             fetch_interval_secs: 1260,
@@ -277,6 +281,34 @@ impl Settings {
         ) {
             self.network.mode = "auto".to_string();
         }
+        if !matches!(self.network.fetch_mode.as_str(), "merge" | "race") {
+            self.network.fetch_mode = "merge".to_string();
+        }
+        self.network.api_merge_window_secs = self.network.api_merge_window_secs.clamp(3, 60);
+        if self.network.max_scan_rows > 0 {
+            self.network.max_scan_rows = self.network.max_scan_rows.clamp(20, 5000);
+        }
+        let mut clean_urls: Vec<String> = Vec::new();
+        for u in &self.network.api_urls {
+            let t = u.trim();
+            if !(t.starts_with("http://") || t.starts_with("https://")) {
+                continue;
+            }
+            if !clean_urls.iter().any(|x| x == t) {
+                clean_urls.push(t.to_string());
+            }
+        }
+        // Upstream stopped committing mirror/vpngate.csv to main (stale since 2026-11-27);
+        // drop it when other sources exist so refreshes never pull month-old snapshots.
+        const STALE_MAIN_MIRROR: &str =
+            "https://raw.githubusercontent.com/OpenMili/aimili-vpngate/main/mirror/vpngate.csv";
+        if clean_urls.len() > 1 {
+            clean_urls.retain(|u| u != STALE_MAIN_MIRROR);
+        }
+        if clean_urls.is_empty() {
+            clean_urls = NetworkSettings::default().api_urls;
+        }
+        self.network.api_urls = clean_urls;
         if self.proxy.tunnel_dns_ipv4().is_empty() {
             self.proxy.tunnel_dns_servers = vec!["8.8.8.8".to_string(), "1.1.1.1".to_string()];
         }
@@ -530,6 +562,45 @@ mod tests {
         assert_eq!(s.effective_slot_isp(5), "softbank");
         s.multi_exit.slot_isp.insert("5".into(), "IIJ".into());
         assert_eq!(s.effective_slot_isp(5), "IIJ");
+    }
+
+    #[test]
+    fn node_feed_settings_normalize_and_migrate() {
+        let old_toml = r#"
+[network]
+api_urls = [
+    "https://www.vpngate.net/api/iphone/",
+    "https://openmili.github.io/aimili-vpngate/vpngate.csv",
+    "https://raw.githubusercontent.com/OpenMili/aimili-vpngate/main/mirror/vpngate.csv",
+]
+"#;
+        let mut s: Settings = toml::from_str(old_toml).unwrap();
+        assert_eq!(s.network.fetch_mode, "merge");
+        assert_eq!(s.network.api_merge_window_secs, 15);
+        s.normalize();
+        assert_eq!(s.network.api_urls.len(), 2);
+        assert!(s
+            .network
+            .api_urls
+            .iter()
+            .all(|u| !u.contains("raw.githubusercontent.com/OpenMili")));
+
+        s.network.api_urls = vec!["ftp://invalid".to_string(), "  ".to_string()];
+        s.normalize();
+        assert_eq!(s.network.api_urls, NetworkSettings::default().api_urls);
+
+        s.network.api_urls = vec![
+            "https://raw.githubusercontent.com/OpenMili/aimili-vpngate/main/mirror/vpngate.csv"
+                .to_string(),
+        ];
+        s.normalize();
+        assert_eq!(s.network.api_urls.len(), 1);
+
+        s.network.fetch_mode = "bogus".to_string();
+        s.network.api_merge_window_secs = 1;
+        s.normalize();
+        assert_eq!(s.network.fetch_mode, "merge");
+        assert_eq!(s.network.api_merge_window_secs, 3);
     }
 
     #[test]

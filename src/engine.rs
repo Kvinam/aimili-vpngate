@@ -354,8 +354,20 @@ impl Engine {
             live.relay_idle_timeout_secs = next.proxy.relay_idle_timeout_secs;
             live.dns_cache_ttl_secs = next.proxy.dns_cache_ttl_secs;
         }
-        let feed = self.feed.read().await;
-        *feed.discovery_countries.write().await = next.routing.discovery_countries.clone();
+        match build_feed(next, &self.paths, &self.outer) {
+            Ok(new_feed) => {
+                *self.feed.write().await = new_feed;
+            }
+            Err(e) => {
+                self.log(
+                    "WARNING",
+                    "Nodes",
+                    &format!("更新节点源客户端失败（沿用原客户端）: {e}"),
+                );
+                let feed = self.feed.read().await;
+                *feed.discovery_countries.write().await = next.routing.discovery_countries.clone();
+            }
+        }
     }
 
     pub async fn persist_nodes(&self) {
@@ -408,7 +420,7 @@ fn build_feed(settings: &Settings, paths: &Paths, outer: &OuterNetwork) -> Resul
         8,
         &settings.network.upstream_http_proxy,
     )?;
-    let feed = NodeFeed::new(
+    let mut feed = NodeFeed::new(
         http,
         settings.network.api_urls.clone(),
         paths.snapshot_file(),
@@ -416,6 +428,8 @@ fn build_feed(settings: &Settings, paths: &Paths, outer: &OuterNetwork) -> Resul
         settings.network.max_scan_rows,
         Some(include_str!("../mirror/vpngate.csv").to_string()),
     );
+    feed.fetch_mode = settings.network.fetch_mode.clone();
+    feed.merge_window_secs = settings.network.api_merge_window_secs;
     *feed.discovery_countries.try_write().unwrap() = settings.routing.discovery_countries.clone();
     Ok(feed)
 }
@@ -2625,6 +2639,51 @@ impl Engine {
 
     pub async fn update_general_settings(&self, payload: &Value) -> Result<Value> {
         let before = self.get_settings().await;
+        let parsed_api_urls: Option<Vec<String>> = if let Some(v) = payload.get("api_urls") {
+            let mut urls: Vec<String> = Vec::new();
+            if let Some(arr) = v.as_array() {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        let t = s.trim();
+                        if !t.is_empty() && !urls.iter().any(|x| x == t) {
+                            urls.push(t.to_string());
+                        }
+                    }
+                }
+            } else if let Some(s) = v.as_str() {
+                for part in s.split(|c: char| c.is_whitespace() || c == ',' || c == '，') {
+                    let t = part.trim();
+                    if !t.is_empty() && !urls.iter().any(|x| x == t) {
+                        urls.push(t.to_string());
+                    }
+                }
+            }
+            if urls.is_empty() {
+                anyhow::bail!("节点源 URL 不能为空，至少保留 1 个 http:// 或 https:// 地址");
+            }
+            if urls.len() > 20 {
+                anyhow::bail!("节点源 URL 最多 20 个");
+            }
+            for u in &urls {
+                if !(u.starts_with("http://") || u.starts_with("https://")) {
+                    anyhow::bail!("无效的节点源 URL（仅支持 http:// 或 https://）: {u}");
+                }
+            }
+            Some(urls)
+        } else {
+            None
+        };
+        if let Some(m) = payload.get("fetch_mode").and_then(|v| v.as_str()) {
+            if !matches!(m, "merge" | "race") {
+                anyhow::bail!("fetch_mode 仅支持 merge 或 race");
+            }
+        }
+        let feed_dirty = parsed_api_urls.is_some()
+            || payload.get("fetch_mode").is_some()
+            || payload.get("api_merge_window_secs").is_some()
+            || payload.get("max_scan_rows").is_some()
+            || payload.get("api_fetch_timeout_secs").is_some()
+            || payload.get("upstream_http_proxy").is_some();
         self.update_settings(|s| {
             if let Some(p) = payload.get("proxy_port").and_then(|v| v.as_u64()) {
                 s.proxy.main_port = p.min(65535) as u16;
@@ -2671,6 +2730,30 @@ impl Engine {
                     s.network.mode = m.to_string();
                 }
             }
+            if let Some(urls) = &parsed_api_urls {
+                s.network.api_urls = urls.clone();
+            }
+            if let Some(m) = payload.get("fetch_mode").and_then(|v| v.as_str()) {
+                if matches!(m, "merge" | "race") {
+                    s.network.fetch_mode = m.to_string();
+                }
+            }
+            if let Some(w) = payload
+                .get("api_merge_window_secs")
+                .and_then(|v| v.as_u64())
+            {
+                s.network.api_merge_window_secs = w.clamp(3, 60);
+            }
+            if let Some(n) = payload.get("max_scan_rows").and_then(|v| v.as_u64()) {
+                s.network.max_scan_rows = if n == 0 {
+                    0
+                } else {
+                    (n as usize).clamp(20, 5000)
+                };
+            }
+            if let Some(p) = payload.get("upstream_http_proxy").and_then(|v| v.as_str()) {
+                s.network.upstream_http_proxy = p.trim().to_string();
+            }
         })
         .await?;
         let after = self.get_settings().await;
@@ -2680,7 +2763,22 @@ impl Engine {
         {
             self.rebind_main_proxy().await?;
         }
-        Ok(json!({"ok": true, "settings": after.public_json()}))
+        if feed_dirty {
+            if let Some(eng) = self.me.get().and_then(|w| w.upgrade()) {
+                tokio::spawn(async move {
+                    if let Err(e) = eng.refresh_nodes().await {
+                        eng.log(
+                            "WARNING",
+                            "Nodes",
+                            &format!("节点源设置保存后自动刷新失败: {e}"),
+                        );
+                    }
+                });
+            }
+        }
+        Ok(
+            json!({"ok": true, "feed_refresh_triggered": feed_dirty, "settings": after.public_json()}),
+        )
     }
 
     pub async fn summary_json(&self) -> Value {
