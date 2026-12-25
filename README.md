@@ -103,7 +103,8 @@ sudo ./install.sh --binary ./aimili --noninteractive
 
 - **TCP 实测**：你服务器到节点 `IP:端口` 的真实 TCP 握手耗时（纯 IPv6/DNS64 环境下自动走已验证的 NAT64 前缀）。点击「快速测本页 TCP 延迟」秒级测完当前页，或在每次 OpenVPN 预筛/复测时自动记录。
 - **隧道实测**：节点 `probe_status = available` 时显示，是通过 OpenVPN 隧道实测出口接口（ipify / ip.sb / ipinfo）的请求耗时（含隧道内 DNS 与 HTTP 往返）。主连接卡片的「隧道延迟」同理。
-- **CSV 参考**：未实测节点旁灰色小字 `CSV参考 xx ms`，来自 VPNGate CSV 的 `Ping` 字段（测量点通常是 VPNGate 侧而非你的 VPS，且可能已过期），仅供参考，不参与「可用」状态判定。状态列「未检测 / 可用 / 不可用」只由真实 OpenVPN 探测决定。
+- **参考（原 CSV 参考）**：未实测隧道延迟时显示「参考 xx ms」，来自 VPNGate CSV 的 `Ping` 字段（测量点通常是 VPNGate 侧而非你的 VPS，且可能已过期），仅供参考，不参与「可用」状态判定。
+- **紧凑延迟栏与行距**：延迟单元格改为左标签右数值的对齐网格（`TCP` / `隧道` / `参考` 标签 + 等宽数字 + `ms` 单位），主次清晰；表格行内边距收紧至 `6px 10px`，操作列合并为两行紧凑按钮（主操作行 + 槽位指派/新建同行），单节点行高显著降低，一屏可显示更多节点。状态列「未检测 / 可用 / 不可用」只由真实 OpenVPN 探测决定。
 
 ## 视觉风格：StyleKit 企业简洁风（Corporate Clean）
 
