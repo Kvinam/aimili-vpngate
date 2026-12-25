@@ -672,7 +672,7 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
 }
 
 /* Visual polish: aligned overview, refined surfaces & high-contrast dark theme */
-:root { --red-soft-border: #fecaca; }
+:root { --red-soft-border: #fecaca; --accent-text: var(--color-corporate-blue); }
 [data-theme="dark"] {
   --green: #34d399;
   --green-soft: rgba(16, 185, 129, 0.13);
@@ -688,6 +688,7 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
   --amber-soft-border: rgba(245, 158, 11, 0.32);
   --icon-tile-bg: rgba(59, 130, 246, 0.15);
   --accent-strong: #1d4ed8;
+  --accent-text: #60a5fa;
 }
 .btn.red { border-color: var(--red-soft-border); }
 [data-theme="dark"] .btn.green { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.35); color: #34d399; }
@@ -1248,7 +1249,7 @@ function renderOverview(d) {
   const activeCount = activeList.length || Number(cfg.count || 0);
   let stText = '<span style="color:var(--muted)">未连接</span>';
   if (m.status === 'up') stText = m.egress_ok ? '<span style="color:var(--green)">运行正常</span>' : '<span style="color:var(--amber)">出口复验中</span>';
-  else if (m.status === 'connecting') stText = '<span style="color:var(--accent)">连接中</span>';
+  else if (m.status === 'connecting') stText = '<span style="color:var(--accent-text)">连接中</span>';
   else if (m.status === 'pending') stText = '<span style="color:var(--amber)">等待节点</span>';
   else if (m.status === 'error') stText = '<span style="color:var(--red)">连接失败</span>';
   const proxyAddr = (m.proxy_host || '127.0.0.1') + ':' + (m.proxy_port || 7928);
