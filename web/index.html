@@ -617,6 +617,32 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
 [data-theme="dark"] .badge[data-ok="0"] { background: #7f1d1d55; color: #fca5a5; }
 .btn.fav-btn[data-fav="1"] { color: var(--amber); border-color: var(--amber-soft-border); background: var(--amber-soft); }
 .btn.fav-btn[data-fav="1"]:hover { color: #92400e; }
+
+/* Unified overview info box */
+#overview-stats.card { padding: 0 !important; margin-bottom: 24px; overflow: hidden; }
+#overview-stats:hover { transform: none; box-shadow: var(--elev-rest); border-color: var(--border-card); }
+#overview-stats > .stat-card {
+  background: transparent; border: 0; border-right: 1px solid var(--border-card);
+  border-radius: 0; box-shadow: none; padding: 20px 24px; margin: 0; animation: none;
+  transition: background-color 150ms ease-out;
+}
+#overview-stats > .stat-card:last-child { border-right: 0; }
+#overview-stats > .stat-card:hover { transform: none; box-shadow: none; background: var(--surface); }
+#overview-stats > .stat-card .stat-label { font-size: 12px; color: var(--muted); }
+.kv-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 860px) {
+  #overview-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #overview-stats > .stat-card:nth-child(2) { border-right: 0; }
+  #overview-stats > .stat-card:nth-child(1), #overview-stats > .stat-card:nth-child(2) { border-bottom: 1px solid var(--border-card); }
+  #overview-stats > .stat-card:nth-child(3) { border-right: 1px solid var(--border-card); }
+  .kv-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  #overview-stats { grid-template-columns: 1fr; }
+  #overview-stats > .stat-card { border-right: 0 !important; border-bottom: 1px solid var(--border-card); }
+  #overview-stats > .stat-card:last-child { border-bottom: 0; }
+  .kv-4 { grid-template-columns: 1fr; }
+}
 </style>
 </head>
 <body>
@@ -641,53 +667,23 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
 </header>
 
 <main>
-  <div class="stat-grid" id="overview-stats">
+  <div class="stat-grid card bg-white rounded-xl shadow-sm border border-gray-200" id="overview-stats">
     <div class="stat-card"><div class="stat-top"><span class="stat-label">加载中</span></div><div class="stat-val">…</div></div>
     <div class="stat-card"><div class="stat-top"><span class="stat-label">主代理入口</span></div><div class="stat-val">—</div></div>
     <div class="stat-card"><div class="stat-top"><span class="stat-label">节点池概览</span></div><div class="stat-val">—</div></div>
     <div class="stat-card"><div class="stat-top"><span class="stat-label">多出口槽位</span></div><div class="stat-val">—</div></div>
   </div>
 
-  <div class="grid-2">
-    <div class="card bg-white rounded-xl shadow-sm border border-gray-200">
-      <h2>
-        <span class="title-wrap"><span class="h-ico green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></span>主出口（默认代理）</span>
+  <div class="card bg-white rounded-xl shadow-sm border border-gray-200" id="main-exit-card">
+    <h2>
+      <span class="title-wrap"><span class="h-ico green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></span>主出口（默认代理）</span>
+      <span class="badge-row">
         <span id="main-status"></span>
-      </h2>
-      <div id="main-info"></div>
-    </div>
-    <div class="card bg-white rounded-xl shadow-sm border border-gray-200">
-      <h2><span class="title-wrap"><span class="h-ico purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></span>主出口自动选路</span></h2>
-      <div class="sub">控制主连接（默认端口 7928）如何选节点、国家、住宅/机房类型和 ISP 过滤。手动连接指定节点会设为 fixed_ip 模式。</div>
-      <div class="form-row form-2col">
-        <div class="field"><label>选路模式</label>
-          <select class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="r-mode">
-            <option value="auto">auto · 自动择优</option>
-            <option value="fixed_region">fixed_region · 固定国家/地区</option>
-            <option value="fixed_ip">fixed_ip · 固定指定节点</option>
-            <option value="favorites">favorites · 收藏优先</option>
-          </select>
-        </div>
-        <div class="field"><label>国家过滤</label><input class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="r-country" placeholder="例如 JP,KR 或 日本"></div>
-        <div class="field"><label>IP 类型（主出口）</label>
-          <select class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="r-iptype">
-            <option value="all">不限（住宅+机房）</option>
-            <option value="residential">住宅/移动 IP</option>
-            <option value="hosting">仅机房 IP</option>
-          </select>
-        </div>
-      </div>
-      <div class="form-row form-2col" style="margin-top:2px">
-        <div class="field"><label>ISP 运营商过滤</label><input class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="r-isp" placeholder="如 softbank,ntt,iij"></div>
-        <div class="field"><label>高级选项</label>
-          <div style="display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;min-height:36px">
-            <label class="check-label"><input type="checkbox" id="r-autodrift">自动漂移</label>
-            <label class="check-label"><input type="checkbox" id="r-favfallback">收藏失败回退</label>
-          </div>
-        </div>
-        <div class="field field-btn"><button class="btn primary rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="saveRouting()">保存主路由设置</button></div>
-      </div>
-    </div>
+        <button class="btn sm rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" type="button" title="主出口自动选路设置" onclick="openRoutingModal()">设置</button>
+      </span>
+    </h2>
+    <div id="main-info"></div>
+    <div class="small-note" id="main-routing-hint" style="margin-top:12px"></div>
   </div>
 
   <div class="card bg-white rounded-xl shadow-sm border border-gray-200">
@@ -888,6 +884,46 @@ body.auth-locked > header, body.auth-locked > main { visibility: hidden; pointer
   </div>
 </div>
 
+<div class="modal-backdrop" id="routing-modal">
+  <div class="modal" style="width:min(680px, 96vw)">
+    <div class="modal-head">
+      <span>主出口自动选路设置</span>
+      <div class="toolbar"><button class="btn sm rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" type="button" onclick="closeRoutingModal()">关闭 ✕</button></div>
+    </div>
+    <div class="modal-body">
+      <div class="sub">控制主连接（默认端口 7928）如何选节点、国家、住宅/机房类型和 ISP 过滤。手动连接指定节点会设为 fixed_ip 模式。</div>
+      <div class="form-row form-2col">
+        <div class="field"><label>选路模式</label>
+          <select class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="r-mode">
+            <option value="auto">auto · 自动择优</option>
+            <option value="fixed_region">fixed_region · 固定国家/地区</option>
+            <option value="fixed_ip">fixed_ip · 固定指定节点</option>
+            <option value="favorites">favorites · 收藏优先</option>
+          </select>
+        </div>
+        <div class="field"><label>国家过滤</label><input class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="r-country" placeholder="例如 JP,KR 或 日本"></div>
+        <div class="field"><label>IP 类型（主出口）</label>
+          <select class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="r-iptype">
+            <option value="all">不限（住宅+机房）</option>
+            <option value="residential">住宅/移动 IP</option>
+            <option value="hosting">仅机房 IP</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row form-2col" style="margin-top:2px">
+        <div class="field"><label>ISP 运营商过滤</label><input class="border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:ring-offset-2" id="r-isp" placeholder="如 softbank,ntt,iij"></div>
+        <div class="field"><label>高级选项</label>
+          <div style="display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;min-height:36px">
+            <label class="check-label"><input type="checkbox" id="r-autodrift">自动漂移</label>
+            <label class="check-label"><input type="checkbox" id="r-favfallback">收藏失败回退</label>
+          </div>
+        </div>
+        <div class="field field-btn"><button class="btn primary rounded-lg font-medium transition-all duration-200 active:scale-[0.98]" onclick="saveRouting()">保存主路由设置</button></div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="toast"></div>
 <script>
 const state = {
@@ -985,6 +1021,8 @@ function openModal(title, html, rawText) {
 }
 function closeModal() { $('modal').classList.remove('show'); }
 function openSettingsDrawer() { $('settings-drawer').classList.add('show'); }
+function openRoutingModal() { $('routing-modal').classList.add('show'); }
+function closeRoutingModal() { $('routing-modal').classList.remove('show'); }
 function closeSettingsDrawer() { $('settings-drawer').classList.remove('show'); }
 function copyModalContent() { copyText(state.modalText); }
 
@@ -1077,7 +1115,7 @@ function renderHeaderAndMain(d) {
   const m = d.main || {};
   $('main-status').innerHTML = statusBadge(m.status, m.egress_ok);
   $('main-info').innerHTML = `
-    <div class="kv">
+    <div class="kv kv-4">
       <div><span class="k">当前节点</span>${esc(m.country || '—')} <span class="mono">${esc(m.ip || '')}</span></div>
       <div><span class="k">实测出口 IP</span><span class="mono" style="font-weight:700;color:var(--green)">${esc(m.exit_ip || '—')}</span></div>
       <div><span class="k">IP 类型 / ISP</span>${ipTypeLabel(m.ip_type)} <span style="font-size:12px;color:var(--muted)">${esc(m.owner || '')}</span></div>
@@ -1112,6 +1150,15 @@ function renderRoutingForm(r) {
   setValIfClean('r-isp', r.routing_isp || '');
   if (document.activeElement !== $('r-autodrift') && !state.dirty.has('r-autodrift')) $('r-autodrift').checked = r.auto_drift !== false;
   if (document.activeElement !== $('r-favfallback') && !state.dirty.has('r-favfallback')) $('r-favfallback').checked = r.fav_fail_fallback !== false;
+  const hint = $('main-routing-hint');
+  if (hint) {
+    const modeMap = { auto: '自动择优', fixed_region: '固定国家/地区', fixed_ip: '固定节点', favorites: '收藏优先' };
+    const typeMap = { all: '不限 IP 类型', residential: '住宅/移动', hosting: '仅机房 IP' };
+    const parts = [modeMap[r.mode || 'auto'] || r.mode, typeMap[r.routing_ip_type] || r.routing_ip_type];
+    if (r.force_country) parts.push('国家 ' + r.force_country);
+    if (r.routing_isp) parts.push('ISP ' + r.routing_isp);
+    hint.textContent = '当前选路：' + parts.join(' · ');
+  }
 }
 
 function renderNetwork(d) {
@@ -1371,6 +1418,7 @@ async function saveRouting() {
   const r = await api('/api/update_routing', body);
   if (r.ok) {
     clearDirty(['r-mode', 'r-country', 'r-iptype', 'r-isp', 'r-autodrift', 'r-favfallback']);
+    closeRoutingModal();
     toast('主出口路由规则已保存（下次自动切换/手动重连时生效）');
   } else toast(r.error || '保存失败', true);
   refreshSummary();
@@ -1607,6 +1655,7 @@ function showLoginModal() {
   const alreadyOpen = lm.classList.contains('show');
   closeModal();
   closeSettingsDrawer();
+  closeRoutingModal();
   document.body.classList.add('auth-locked');
   if (!alreadyOpen) {
     prefillLoginUser();
@@ -1664,7 +1713,8 @@ async function logout() {
 }
 document.getElementById('login-p').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
 document.getElementById('login-u').addEventListener('keydown', e => { if (e.key === 'Enter') $('login-p').focus(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); closeSettingsDrawer(); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); closeSettingsDrawer(); closeRoutingModal(); } });
+$('routing-modal').addEventListener('click', e => { if (e.target === $('routing-modal')) closeRoutingModal(); });
 $('modal').addEventListener('click', e => { if (e.target === $('modal')) closeModal(); });
 $('settings-drawer').addEventListener('click', e => { if (e.target === $('settings-drawer')) closeSettingsDrawer(); });
 applyTheme(getTheme());
